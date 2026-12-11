@@ -1,0 +1,34 @@
+﻿name: Build JarvisHUD IPA
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate Xcode Project
+        run: xcodegen generate
+      - name: Build Unsigned App
+        run: |
+          xcodebuild -project JarvisHUD.xcodeproj \
+            -scheme JarvisHUD \
+            -configuration Release \
+            -sdk iphoneos \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CONFIGURATION_BUILD_DIR=build
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -r build/JarvisHUD.app Payload/
+          zip -r JarvisHUD.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JarvisHUD-ipa
+          path: JarvisHUD.ipa
