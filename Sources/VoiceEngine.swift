@@ -36,7 +36,7 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     func startSystem() {
         SFSpeechRecognizer.requestAuthorization { [weak self] auth in
             guard auth == .authorized else { return }
-            AVAudioApplication.requestRecordPermission { granted in
+            AVAudioSession.sharedInstance().requestRecordPermission { granted in
                 guard granted else { return }
                 Task { @MainActor in
                     self?.beginContinuousListening()

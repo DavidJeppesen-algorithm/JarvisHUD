@@ -126,7 +126,7 @@ struct HUDView: View {
             withAnimation(.linear(duration: 10).repeatForever(autoreverses: false)) { spinFast = -360 }
         }
         .sheet(isPresented: $showSettings) {
-            NavigationStack {
+            NavigationView {
                 Form {
                     Section("Gemini API Key") {
                         SecureField("AIza...", text: $apiKeyInput)
