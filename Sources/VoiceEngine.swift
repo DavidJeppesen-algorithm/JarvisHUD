@@ -320,12 +320,12 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         guard !Task.isCancelled, requestID == speechRequestID else { return }
         let referenceID = FishAudioSettings.referenceID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !referenceID.isEmpty else {
-            fallbackToSystemVoice(text, reason: "no reference ID is configured", requestID: requestID)
+            finishFishAudioFailure(text, reason: "no reference ID is configured", requestID: requestID)
             return
         }
 
         guard let url = URL(string: "https://api.fish.audio/v1/tts") else {
-            fallbackToSystemVoice(text, reason: "the service URL is invalid", requestID: requestID)
+            finishFishAudioFailure(text, reason: "the service URL is invalid", requestID: requestID)
             return
         }
 
@@ -347,34 +347,35 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
             let (data, response) = try await URLSession.shared.data(for: request)
             guard !Task.isCancelled, requestID == speechRequestID else { return }
             guard let httpResponse = response as? HTTPURLResponse else {
-                fallbackToSystemVoice(text, reason: "the service returned an invalid response", requestID: requestID)
+                finishFishAudioFailure(text, reason: "the service returned an invalid response", requestID: requestID)
                 return
             }
             guard (200..<300).contains(httpResponse.statusCode) else {
-                fallbackToSystemVoice(text, reason: "the service returned HTTP \(httpResponse.statusCode)", requestID: requestID)
+                finishFishAudioFailure(text, reason: "the service returned HTTP \(httpResponse.statusCode)", requestID: requestID)
                 return
             }
 
             let player = try AVAudioPlayer(data: data)
             player.delegate = self
             guard player.prepareToPlay(), player.play() else {
-                fallbackToSystemVoice(text, reason: "the generated audio could not be played", requestID: requestID)
+                finishFishAudioFailure(text, reason: "the generated audio could not be played", requestID: requestID)
                 return
             }
             audioPlayer = player
         } catch {
             guard !Task.isCancelled, requestID == speechRequestID else { return }
-            fallbackToSystemVoice(text, reason: error.localizedDescription, requestID: requestID)
+            finishFishAudioFailure(text, reason: error.localizedDescription, requestID: requestID)
         }
     }
 
-    private func fallbackToSystemVoice(_ text: String, reason: String, requestID: Int) {
+    private func finishFishAudioFailure(_ text: String, reason: String, requestID: Int) {
         guard requestID == speechRequestID else { return }
         fishAudioTask = nil
         audioPlayer?.stop()
         audioPlayer = nil
-        lastReply = "\(text)\nFish Audio unavailable (\(reason)); using system voice."
-        speakWithSystemVoice(text)
+        lastReply = "\(text)\nFish Audio TTS failed: \(reason)."
+        state = .standby
+        restartRecognitionSession()
     }
 
     private func showError(_ message: String) {
@@ -409,7 +410,7 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         Task { @MainActor in
             guard self.audioPlayer === player else { return }
             guard flag else {
-                self.fallbackToSystemVoice(self.currentSpeechText, reason: "audio playback failed", requestID: self.speechRequestID)
+                self.finishFishAudioFailure(self.currentSpeechText, reason: "audio playback failed", requestID: self.speechRequestID)
                 return
             }
             self.finishCurrentSpeech()
@@ -419,7 +420,7 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
         Task { @MainActor in
             guard self.audioPlayer === player else { return }
-            self.fallbackToSystemVoice(
+            self.finishFishAudioFailure(
                 self.currentSpeechText,
                 reason: error?.localizedDescription ?? "the generated audio could not be decoded",
                 requestID: self.speechRequestID

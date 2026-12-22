@@ -75,7 +75,7 @@ final class SonosController {
                 return "I don't know how to perform that speaker action, sir."
             }
         } catch {
-            return "I found \(zone.displayName), sir, but couldn't reach the speaker right now."
+            return "I found \(zone.displayName), sir, but the speaker action failed: \(error.localizedDescription)."
         }
     }
 
@@ -100,10 +100,11 @@ final class SonosController {
         let service = "urn:schemas-upnp-org:service:RenderingControl:1"
         let body = "<InstanceID>0</InstanceID><Channel>Master</Channel>"
         let xml = try await postSOAP(ip: ip, path: "/MediaRenderer/RenderingControl/Control", service: service, action: "GetVolume", bodyXML: body)
-        if let start = xml.range(of: "<CurrentVolume>"), let end = xml.range(of: "</CurrentVolume>") {
-            return Int(xml[start.upperBound..<end.lowerBound]) ?? 25
+        if let start = xml.range(of: "<CurrentVolume>"), let end = xml.range(of: "</CurrentVolume>"),
+           let volume = Int(xml[start.upperBound..<end.lowerBound]) {
+            return volume
         }
-        return 25
+        throw URLError(.cannotParseResponse)
     }
 
     @discardableResult

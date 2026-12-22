@@ -16,6 +16,10 @@ final class JarvisBrain {
         let sonos = SonosController.shared
         let norm = sonos.normalize(low)
 
+        if let hueReply = await HueController.shared.execute(command: cleaned) {
+            return hueReply
+        }
+
         if let action = pendingSonosAction, Date() <= pendingExpires {
             pendingSonosAction = nil
             if let zone = sonos.matchZone(from: norm) {

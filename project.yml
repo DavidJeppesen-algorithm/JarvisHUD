@@ -8,11 +8,10 @@ targets:
     deploymentTarget: "15.0"
     sources: [Sources]
     info:
-      path: Sources/Info.plist
       properties:
         UILaunchScreen: {}
         NSMicrophoneUsageDescription: "J.A.R.V.I.S. listens for wake words and voice commands."
         NSSpeechRecognitionUsageDescription: "J.A.R.V.I.S. transcribes your spoken commands."
-        NSLocalNetworkUsageDescription: "J.A.R.V.I.S. controls your Sonos speakers on the local network."
+        NSLocalNetworkUsageDescription: "J.A.R.V.I.S. controls your Sonos speakers and Philips Hue lights on the local network."
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
