@@ -80,7 +80,8 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
                             self.showError("Microphone access is required. Enable it in Settings.")
                             return
                         }
-                        guard self.speechRecognizer.isAvailable else {
+                        guard let speechRecognizer = self.speechRecognizer,
+                              speechRecognizer.isAvailable else {
                             self.showError("Speech recognition is unavailable on this device right now.")
                             return
                         }
@@ -131,7 +132,8 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         guard state != .speaking && state != .thinking else { return }
         stopRecognitionSession()
 
-        guard speechRecognizer?.isAvailable == true else {
+        guard let speechRecognizer,
+              speechRecognizer.isAvailable else {
             showError("Speech recognition is unavailable. Check your connection and try again.")
             return
         }
@@ -141,7 +143,7 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
 
             let request = SFSpeechAudioBufferRecognitionRequest()
             request.shouldReportPartialResults = true
-            if speechRecognizer?.supportsOnDeviceRecognition == true {
+            if speechRecognizer.supportsOnDeviceRecognition {
                 request.requiresOnDeviceRecognition = true
             }
             recognitionRequest = request
@@ -167,7 +169,7 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
             state = inFollowup ? .listening : .standby
 
             let generation = recognitionGeneration
-            recognitionTask = speechRecognizer?.recognitionTask(with: request) { [weak self] result, error in
+            recognitionTask = speechRecognizer.recognitionTask(with: request) { [weak self] result, error in
                 Task { @MainActor in
                     guard let self, self.recognitionGeneration == generation else { return }
                     if let result {
