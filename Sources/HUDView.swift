@@ -6,6 +6,9 @@ struct HUDView: View {
     @State private var spinFast: Double = 0
     @State private var showSettings = false
     @State private var apiKeyInput = GeminiClient.shared.apiKey
+    @State private var fishAPIKeyInput = FishAudioSettings.apiKey
+    @State private var fishReferenceIDInput = FishAudioSettings.referenceID
+    @State private var fishModelInput = FishAudioSettings.model
 
     private var accentColor: Color {
         switch engine.state {
@@ -43,6 +46,9 @@ struct HUDView: View {
                         .foregroundStyle(accentColor)
                     Button {
                         apiKeyInput = GeminiClient.shared.apiKey
+                        fishAPIKeyInput = FishAudioSettings.apiKey
+                        fishReferenceIDInput = FishAudioSettings.referenceID
+                        fishModelInput = FishAudioSettings.model
                         showSettings = true
                     } label: {
                         Image(systemName: "gearshape")
@@ -133,6 +139,17 @@ struct HUDView: View {
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                     }
+                    Section("Fish Audio TTS") {
+                        SecureField("Fish Audio API key", text: $fishAPIKeyInput)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        TextField("Reference ID", text: $fishReferenceIDInput)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        TextField("Model", text: $fishModelInput)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
                     Section("Sonos Speakers") {
                         Text("Køkken — 10.0.0.19")
                         Text("Badeværelse — 10.0.0.238")
@@ -144,6 +161,9 @@ struct HUDView: View {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Save") {
                             GeminiClient.shared.apiKey = apiKeyInput
+                            FishAudioSettings.apiKey = fishAPIKeyInput
+                            FishAudioSettings.referenceID = fishReferenceIDInput
+                            FishAudioSettings.model = fishModelInput
                             showSettings = false
                         }
                     }

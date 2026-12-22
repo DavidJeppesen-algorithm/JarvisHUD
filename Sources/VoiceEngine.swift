@@ -3,6 +3,25 @@ import AVFoundation
 import Speech
 import Combine
 
+enum FishAudioSettings {
+    private static let defaults = UserDefaults.standard
+
+    static var apiKey: String {
+        get { defaults.string(forKey: "fish_audio_api_key") ?? "" }
+        set { defaults.set(newValue, forKey: "fish_audio_api_key") }
+    }
+
+    static var referenceID: String {
+        get { defaults.string(forKey: "fish_audio_reference_id") ?? "" }
+        set { defaults.set(newValue, forKey: "fish_audio_reference_id") }
+    }
+
+    static var model: String {
+        get { defaults.string(forKey: "fish_audio_model") ?? "s3-pro" }
+        set { defaults.set(newValue, forKey: "fish_audio_model") }
+    }
+}
+
 enum JarvisState: String {
     case standby = "STANDBY"
     case listening = "LISTENING"
@@ -11,7 +30,7 @@ enum JarvisState: String {
 }
 
 @MainActor
-final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
+final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegate {
     @Published var state: JarvisState = .standby
     @Published var lastHeard: String = ""
     @Published var lastReply: String = "Systems online, sir."
@@ -22,6 +41,9 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
     private let synthesizer = AVSpeechSynthesizer()
+    private var audioPlayer: AVAudioPlayer?
+    private var fishAudioTask: Task<Void, Never>?
+    private var speechRequestID = 0
 
     private var silenceTimer: Timer?
     private var followupTurnsRemaining: Int = 0
@@ -47,9 +69,6 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
 
     func manualTapWake() {
         guard state != .thinking else { return }
-        if synthesizer.isSpeaking {
-            synthesizer.stopSpeaking(at: .immediate)
-        }
         armFollowup(turns: 6, seconds: 14)
         speak("At your service, sir.")
     }
@@ -196,17 +215,102 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
             restartRecognitionSession()
             return
         }
+        fishAudioTask?.cancel()
+        fishAudioTask = nil
+        speechRequestID += 1
+        let requestID = speechRequestID
+        audioPlayer?.stop()
+        audioPlayer = nil
+        if synthesizer.isSpeaking {
+            synthesizer.stopSpeaking(at: .immediate)
+        }
+
         lastReply = text
         state = .speaking
 
+        let apiKey = FishAudioSettings.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !apiKey.isEmpty else {
+            speakWithSystemVoice(text)
+            return
+        }
+
+        fishAudioTask = Task { [weak self] in
+            await self?.speakWithFishAudio(text, apiKey: apiKey, requestID: requestID)
+        }
+    }
+
+    private func speakWithSystemVoice(_ text: String) {
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = AVSpeechSynthesisVoice(language: "en-GB")
         utterance.rate = 0.51
         synthesizer.speak(utterance)
     }
 
+    private func speakWithFishAudio(_ text: String, apiKey: String, requestID: Int) async {
+        guard !Task.isCancelled, requestID == speechRequestID else { return }
+        let referenceID = FishAudioSettings.referenceID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !referenceID.isEmpty else {
+            finishSpeechWithError("Enter a Fish Audio reference ID in Settings.")
+            return
+        }
+
+        guard let url = URL(string: "https://api.fish.audio/v1/tts") else {
+            finishSpeechWithError("The Fish Audio endpoint is invalid.")
+            return
+        }
+
+        let configuredModel = FishAudioSettings.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let payload: [String: Any] = [
+            "text": text,
+            "reference_id": referenceID,
+            "model": configuredModel.isEmpty ? "s3-pro" : configuredModel,
+            "format": "mp3"
+        ]
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 30
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+
+        do {
+            request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard !Task.isCancelled, requestID == speechRequestID else { return }
+            guard let httpResponse = response as? HTTPURLResponse,
+                  (200..<300).contains(httpResponse.statusCode) else {
+                finishSpeechWithError("Fish Audio returned an unsuccessful response.")
+                return
+            }
+
+            let player = try AVAudioPlayer(data: data)
+            player.delegate = self
+            guard player.prepareToPlay(), player.play() else {
+                finishSpeechWithError("Fish Audio audio could not be played.")
+                return
+            }
+            audioPlayer = player
+        } catch {
+            guard !Task.isCancelled, requestID == speechRequestID else { return }
+            finishSpeechWithError("Fish Audio could not generate speech. Check your settings and connection.")
+        }
+    }
+
+    private func finishSpeechWithError(_ message: String) {
+        lastReply = message
+        state = .standby
+        restartRecognitionSession()
+    }
+
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
         Task { @MainActor in
+            self.restartRecognitionSession()
+        }
+    }
+
+    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        Task { @MainActor in
+            guard self.audioPlayer === player else { return }
+            self.audioPlayer = nil
             self.restartRecognitionSession()
         }
     }
