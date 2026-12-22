@@ -8,6 +8,7 @@ targets:
     deploymentTarget: "15.0"
     sources: [Sources]
     info:
+      path: Sources/Info.plist
       properties:
         UILaunchScreen: {}
         NSMicrophoneUsageDescription: "J.A.R.V.I.S. listens for wake words and voice commands."
