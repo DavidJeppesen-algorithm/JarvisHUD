@@ -80,7 +80,7 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
                             self.showError("Microphone access is required. Enable it in Settings.")
                             return
                         }
-                        guard let recognizer = self.speechRecognizer, recognizer.isAvailable else {
+                        guard self.speechRecognizer.isAvailable else {
                             self.showError("Speech recognition is unavailable on this device right now.")
                             return
                         }
