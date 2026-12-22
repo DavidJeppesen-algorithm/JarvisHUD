@@ -75,7 +75,6 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
 
                 AVAudioSession.sharedInstance().requestRecordPermission { granted in
                     Task { @MainActor in
-                        guard let self else { return }
                         guard granted else {
                             self.showError("Microphone access is required. Enable it in Settings.")
                             return

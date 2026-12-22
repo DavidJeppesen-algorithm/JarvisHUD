@@ -31,11 +31,13 @@ final class HueController {
     }
 
     func normalize(_ text: String) -> String {
-        text.lowercased()
-            .folding(options: .diacriticInsensitive, locale: .current)
-            .map { ($0.isLetter || $0.isNumber || $0.isWhitespace) ? $0 : " " }
-            .split(whereSeparator: \.isWhitespace)
-            .joined(separator: " ")
+        String(
+            text.lowercased()
+                .folding(options: .diacriticInsensitive, locale: .current)
+                .map { ($0.isLetter || $0.isNumber || $0.isWhitespace) ? $0 : " " }
+                .split(whereSeparator: \.isWhitespace)
+                .joined(separator: " ")
+        )
     }
 
     func execute(command: String) async -> String? {
