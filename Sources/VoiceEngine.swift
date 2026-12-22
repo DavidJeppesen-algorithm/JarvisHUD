@@ -17,7 +17,7 @@ enum FishAudioSettings {
     }
 
     static var model: String {
-        get { defaults.string(forKey: "fish_audio_model") ?? "s3-pro" }
+        get { defaults.string(forKey: "fish_audio_model") ?? "s3-pro-free" }
         set { defaults.set(newValue, forKey: "fish_audio_model") }
     }
 }
