@@ -43,7 +43,12 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     private let synthesizer = AVSpeechSynthesizer()
     private var audioPlayer: AVAudioPlayer?
     private var fishAudioTask: Task<Void, Never>?
+    private var systemUtterance: AVSpeechUtterance?
     private var speechRequestID = 0
+    private var recognitionGeneration = 0
+    private var authorizationRequested = false
+    private var tapInstalled = false
+    private var currentSpeechText = ""
 
     private var silenceTimer: Timer?
     private var followupTurnsRemaining: Int = 0
@@ -56,12 +61,32 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     }
 
     func startSystem() {
-        SFSpeechRecognizer.requestAuthorization { [weak self] auth in
-            guard auth == .authorized else { return }
-            AVAudioSession.sharedInstance().requestRecordPermission { granted in
-                guard granted else { return }
-                Task { @MainActor in
-                    self?.beginContinuousListening()
+        guard !authorizationRequested else { return }
+        authorizationRequested = true
+        lastReply = "Requesting speech and microphone access..."
+
+        SFSpeechRecognizer.requestAuthorization { [weak self] authorization in
+            Task { @MainActor in
+                guard let self else { return }
+                guard authorization == .authorized else {
+                    self.showError("Speech recognition access is required. Enable it in Settings.")
+                    return
+                }
+
+                AVAudioSession.sharedInstance().requestRecordPermission { granted in
+                    Task { @MainActor in
+                        guard let self else { return }
+                        guard granted else {
+                            self.showError("Microphone access is required. Enable it in Settings.")
+                            return
+                        }
+                        guard let recognizer = self.speechRecognizer, recognizer.isAvailable else {
+                            self.showError("Speech recognition is unavailable on this device right now.")
+                            return
+                        }
+                        self.lastReply = "Systems online, sir."
+                        self.restartRecognitionSession()
+                    }
                 }
             }
         }
@@ -78,67 +103,96 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         followupExpires = Date().addingTimeInterval(seconds)
     }
 
-    private func beginContinuousListening() {
-        restartRecognitionSession()
+    private func configureAudioSession() throws {
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth])
+        try session.setActive(true)
+    }
+
+    private func stopRecognitionSession() {
+        recognitionGeneration += 1
+        silenceTimer?.invalidate()
+        silenceTimer = nil
+        recognitionRequest?.endAudio()
+        recognitionTask?.cancel()
+        recognitionTask = nil
+
+        if tapInstalled {
+            audioEngine.inputNode.removeTap(onBus: 0)
+            tapInstalled = false
+        }
+        if audioEngine.isRunning {
+            audioEngine.stop()
+        }
+        recognitionRequest = nil
     }
 
     private func restartRecognitionSession() {
-        silenceTimer?.invalidate()
-        recognitionTask?.cancel()
-        recognitionTask = nil
-        recognitionRequest = nil
+        guard state != .speaking && state != .thinking else { return }
+        stopRecognitionSession()
 
-        if audioEngine.isRunning {
-            audioEngine.stop()
-            audioEngine.inputNode.removeTap(onBus: 0)
+        guard speechRecognizer?.isAvailable == true else {
+            showError("Speech recognition is unavailable. Check your connection and try again.")
+            return
         }
 
-        let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker, .allowBluetooth])
-        try? session.setActive(true, options: .notifyOthersOnDeactivation)
+        do {
+            try configureAudioSession()
 
-        let req = SFSpeechAudioBufferRecognitionRequest()
-        req.shouldReportPartialResults = true
-        if speechRecognizer?.supportsOnDeviceRecognition == true {
-            req.requiresOnDeviceRecognition = true
-        }
-        recognitionRequest = req
+            let request = SFSpeechAudioBufferRecognitionRequest()
+            request.shouldReportPartialResults = true
+            if speechRecognizer?.supportsOnDeviceRecognition == true {
+                request.requiresOnDeviceRecognition = true
+            }
+            recognitionRequest = request
 
-        let inputNode = audioEngine.inputNode
-        let format = inputNode.outputFormat(forBus: 0)
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-            self?.recognitionRequest?.append(buffer)
-            self?.updateMeter(buffer: buffer)
-        }
+            let inputNode = audioEngine.inputNode
+            let format = inputNode.outputFormat(forBus: 0)
+            guard format.sampleRate > 0, format.channelCount > 0 else {
+                showError("The microphone did not provide a usable audio format.")
+                return
+            }
 
-        audioEngine.prepare()
-        try? audioEngine.start()
+            inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+                request.append(buffer)
+                self?.updateMeter(buffer: buffer)
+            }
+            tapInstalled = true
 
-        latestPartial = ""
-        let inFollowup = followupTurnsRemaining > 0 && Date() <= followupExpires
-        state = inFollowup ? .listening : .standby
+            audioEngine.prepare()
+            try audioEngine.start()
 
-        recognitionTask = speechRecognizer?.recognitionTask(with: req) { [weak self] result, error in
-            Task { @MainActor in
-                guard let self else { return }
-                if let result {
-                    let text = result.bestTranscription.formattedString
-                    self.latestPartial = text
-                    self.handleTranscriptStream(text: text, isFinal: result.isFinal)
-                }
-                if error != nil {
-                    self.restartRecognitionSession()
+            latestPartial = ""
+            let inFollowup = followupTurnsRemaining > 0 && Date() <= followupExpires
+            state = inFollowup ? .listening : .standby
+
+            let generation = recognitionGeneration
+            recognitionTask = speechRecognizer?.recognitionTask(with: request) { [weak self] result, error in
+                Task { @MainActor in
+                    guard let self, self.recognitionGeneration == generation else { return }
+                    if let result {
+                        let text = result.bestTranscription.formattedString
+                        self.latestPartial = text
+                        self.handleTranscriptStream(text: text, isFinal: result.isFinal)
+                    }
+                    if error != nil && result?.isFinal != true {
+                        self.lastReply = "Speech recognition was interrupted; reconnecting..."
+                        self.restartRecognitionSession()
+                    }
                 }
             }
+        } catch {
+            showError("Could not start listening: \(error.localizedDescription)")
         }
     }
 
     private nonisolated func updateMeter(buffer: AVAudioPCMBuffer) {
         guard let channelData = buffer.floatChannelData?[0] else { return }
         let frames = Int(buffer.frameLength)
+        guard frames > 0 else { return }
         var sum: Float = 0
         for i in 0..<frames { sum += channelData[i] * channelData[i] }
-        let rms = sqrt(sum / max(Float(frames), 1))
+        let rms = sqrt(sum / Float(frames))
         let level = CGFloat(min(1.0, rms * 14.0))
         Task { @MainActor in
             self.audioLevel = level
@@ -180,8 +234,8 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
 
         var command = raw
         for prefix in ["hey jarvis", "hi jarvis", "jarvis"] {
-            if let r = command.lowercased().range(of: prefix) {
-                command.removeSubrange(r)
+            if let range = command.range(of: prefix, options: .caseInsensitive) {
+                command.removeSubrange(range)
                 break
             }
         }
@@ -212,21 +266,34 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
 
     func speak(_ text: String) {
         guard !text.isEmpty else {
+            state = .standby
             restartRecognitionSession()
             return
         }
+
         fishAudioTask?.cancel()
         fishAudioTask = nil
         speechRequestID += 1
         let requestID = speechRequestID
+        stopRecognitionSession()
+
         audioPlayer?.stop()
         audioPlayer = nil
+        systemUtterance = nil
         if synthesizer.isSpeaking {
             synthesizer.stopSpeaking(at: .immediate)
         }
 
         lastReply = text
+        currentSpeechText = text
         state = .speaking
+
+        do {
+            try configureAudioSession()
+        } catch {
+            showError("Could not configure audio playback: \(error.localizedDescription)")
+            return
+        }
 
         let apiKey = FishAudioSettings.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !apiKey.isEmpty else {
@@ -243,6 +310,7 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = AVSpeechSynthesisVoice(language: "en-GB")
         utterance.rate = 0.51
+        systemUtterance = utterance
         synthesizer.speak(utterance)
     }
 
@@ -250,12 +318,12 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         guard !Task.isCancelled, requestID == speechRequestID else { return }
         let referenceID = FishAudioSettings.referenceID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !referenceID.isEmpty else {
-            finishSpeechWithError("Enter a Fish Audio reference ID in Settings.")
+            fallbackToSystemVoice(text, reason: "no reference ID is configured", requestID: requestID)
             return
         }
 
         guard let url = URL(string: "https://api.fish.audio/v1/tts") else {
-            finishSpeechWithError("The Fish Audio endpoint is invalid.")
+            fallbackToSystemVoice(text, reason: "the service URL is invalid", requestID: requestID)
             return
         }
 
@@ -276,42 +344,84 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
             request.httpBody = try JSONSerialization.data(withJSONObject: payload)
             let (data, response) = try await URLSession.shared.data(for: request)
             guard !Task.isCancelled, requestID == speechRequestID else { return }
-            guard let httpResponse = response as? HTTPURLResponse,
-                  (200..<300).contains(httpResponse.statusCode) else {
-                finishSpeechWithError("Fish Audio returned an unsuccessful response.")
+            guard let httpResponse = response as? HTTPURLResponse else {
+                fallbackToSystemVoice(text, reason: "the service returned an invalid response", requestID: requestID)
+                return
+            }
+            guard (200..<300).contains(httpResponse.statusCode) else {
+                fallbackToSystemVoice(text, reason: "the service returned HTTP \(httpResponse.statusCode)", requestID: requestID)
                 return
             }
 
             let player = try AVAudioPlayer(data: data)
             player.delegate = self
             guard player.prepareToPlay(), player.play() else {
-                finishSpeechWithError("Fish Audio audio could not be played.")
+                fallbackToSystemVoice(text, reason: "the generated audio could not be played", requestID: requestID)
                 return
             }
             audioPlayer = player
         } catch {
             guard !Task.isCancelled, requestID == speechRequestID else { return }
-            finishSpeechWithError("Fish Audio could not generate speech. Check your settings and connection.")
+            fallbackToSystemVoice(text, reason: error.localizedDescription, requestID: requestID)
         }
     }
 
-    private func finishSpeechWithError(_ message: String) {
+    private func fallbackToSystemVoice(_ text: String, reason: String, requestID: Int) {
+        guard requestID == speechRequestID else { return }
+        fishAudioTask = nil
+        audioPlayer?.stop()
+        audioPlayer = nil
+        lastReply = "\(text)\nFish Audio unavailable (\(reason)); using system voice."
+        speakWithSystemVoice(text)
+    }
+
+    private func showError(_ message: String) {
         lastReply = message
+        state = .standby
+        stopRecognitionSession()
+    }
+
+    private func finishCurrentSpeech() {
+        fishAudioTask = nil
+        audioPlayer = nil
+        systemUtterance = nil
         state = .standby
         restartRecognitionSession()
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
         Task { @MainActor in
-            self.restartRecognitionSession()
+            guard self.systemUtterance === utterance else { return }
+            self.finishCurrentSpeech()
+        }
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        Task { @MainActor in
+            guard self.systemUtterance === utterance else { return }
+            self.finishCurrentSpeech()
         }
     }
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         Task { @MainActor in
             guard self.audioPlayer === player else { return }
-            self.audioPlayer = nil
-            self.restartRecognitionSession()
+            guard flag else {
+                self.fallbackToSystemVoice(self.currentSpeechText, reason: "audio playback failed", requestID: self.speechRequestID)
+                return
+            }
+            self.finishCurrentSpeech()
+        }
+    }
+
+    nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
+        Task { @MainActor in
+            guard self.audioPlayer === player else { return }
+            self.fallbackToSystemVoice(
+                self.currentSpeechText,
+                reason: error?.localizedDescription ?? "the generated audio could not be decoded",
+                requestID: self.speechRequestID
+            )
         }
     }
 }

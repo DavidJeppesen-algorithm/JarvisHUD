@@ -1,5 +1,6 @@
 ﻿import Foundation
 
+@MainActor
 final class JarvisBrain {
     static let shared = JarvisBrain()
 
@@ -58,19 +59,25 @@ final class JarvisBrain {
             let digits = norm[range].split(whereSeparator: { !$0.isNumber }).first.flatMap { Int($0) }
             return ("volume_set", digits ?? 25)
         }
-        if norm.contains("turn up") || norm.contains("volume up") || norm.contains("louder") {
+        if norm.contains("turn up") || norm.contains("volume up") || norm.contains("raise volume")
+            || norm.contains("increase volume") || norm.contains("louder") {
             return ("volume_up", 10)
         }
-        if norm.contains("turn down") || norm.contains("volume down") || norm.contains("quieter") {
+        if norm.contains("turn down") || norm.contains("volume down") || norm.contains("lower volume")
+            || norm.contains("decrease volume") || norm.contains("quieter") {
             return ("volume_down", 10)
         }
+        if tokens.contains("mute") { return ("mute", nil) }
+        if tokens.contains("unmute") { return ("unmute", nil) }
         if tokens.contains("pause") { return ("pause", nil) }
         if (tokens.contains("stop") && tokens.contains("music")) || norm == "stop playback" { return ("stop", nil) }
         if tokens.contains("resume") || tokens.contains("unpause") { return ("resume", nil) }
         if norm.contains("next track") || norm.contains("next song") || norm.contains("skip") { return ("next", nil) }
         if norm.contains("previous track") || norm.contains("previous song") || norm.contains("go back") { return ("previous", nil) }
         if ["play music", "play some music", "start music", "music please", "put on some music"].contains(norm)
-            || norm.hasPrefix("play music ") || norm.hasPrefix("play some music ") {
+            || norm.hasPrefix("play ")
+            || norm.hasPrefix("start playing ")
+            || norm.hasPrefix("put on ") {
             return ("play", nil)
         }
         return nil

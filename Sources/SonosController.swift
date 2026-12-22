@@ -63,14 +63,16 @@ final class SonosController {
                 try await setVolume(ip: zone.ip, volume: lvl)
                 return "\(zone.displayName) volume set to \(lvl) percent, sir."
             case "volume_up", "volume_down":
-                let cur = (try? await getVolume(ip: zone.ip)) ?? 25
+                let cur = try await getVolume(ip: zone.ip)
                 let delta = (action == "volume_up") ? (value ?? 10) : -(value ?? 10)
                 let nxt = max(0, min(100, cur + delta))
                 try await setVolume(ip: zone.ip, volume: nxt)
                 return "\(zone.displayName) volume set to \(nxt) percent, sir."
+            case "mute", "unmute":
+                try await setMute(ip: zone.ip, muted: action == "mute")
+                return "\(zone.displayName) is \(action == "mute" ? "muted" : "unmuted"), sir."
             default:
-                try await sendAVTransport(ip: zone.ip, action: "Play", bodyXML: "<InstanceID>0</InstanceID><Speed>1</Speed>")
-                return "Playing music on \(zone.displayName), sir."
+                return "I don't know how to perform that speaker action, sir."
             }
         } catch {
             return "I found \(zone.displayName), sir, but couldn't reach the speaker right now."
@@ -86,6 +88,12 @@ final class SonosController {
         let service = "urn:schemas-upnp-org:service:RenderingControl:1"
         let body = "<InstanceID>0</InstanceID><Channel>Master</Channel><DesiredVolume>\(volume)</DesiredVolume>"
         try await postSOAP(ip: ip, path: "/MediaRenderer/RenderingControl/Control", service: service, action: "SetVolume", bodyXML: body)
+    }
+
+    private func setMute(ip: String, muted: Bool) async throws {
+        let service = "urn:schemas-upnp-org:service:RenderingControl:1"
+        let body = "<InstanceID>0</InstanceID><Channel>Master</Channel><DesiredMute>\(muted ? 1 : 0)</DesiredMute>"
+        try await postSOAP(ip: ip, path: "/MediaRenderer/RenderingControl/Control", service: service, action: "SetMute", bodyXML: body)
     }
 
     private func getVolume(ip: String) async throws -> Int {
@@ -115,7 +123,14 @@ final class SonosController {
         </s:Envelope>
         """
         req.httpBody = envelope.data(using: .utf8)
-        let (data, _) = try await URLSession.shared.data(for: req)
-        return String(data: data, encoding: .utf8) ?? ""
+        let (data, response) = try await URLSession.shared.data(for: req)
+        guard let httpResponse = response as? HTTPURLResponse,
+              (200..<300).contains(httpResponse.statusCode) else {
+            throw URLError(.badServerResponse)
+        }
+        guard let responseText = String(data: data, encoding: .utf8) else {
+            throw URLError(.cannotDecodeContentData)
+        }
+        return responseText
     }
 }
