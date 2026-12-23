@@ -1,5 +1,30 @@
 import Foundation
 
+struct GeminiHUDSection: Identifiable, Hashable {
+    let id = UUID()
+    let heading: String
+    let items: [String]
+}
+
+struct GeminiHUDSource: Identifiable, Hashable {
+    let id = UUID()
+    let title: String
+    let urlString: String
+}
+
+struct GeminiHUDCard: Equatable {
+    let title: String
+    let subtitle: String
+    let spokenSummary: String
+    let sections: [GeminiHUDSection]
+    let sources: [GeminiHUDSource]
+}
+
+struct GeminiTurnResult {
+    let spokenReply: String
+    let card: GeminiHUDCard?
+}
+
 final class GeminiClient {
     static let shared = GeminiClient()
 
@@ -9,54 +34,190 @@ final class GeminiClient {
     }
 
     private let systemInstruction = """
-    You are J.A.R.V.I.S., a fast, dry-witted British AI home butler. Address the user as "sir".
-    Keep spoken answers crisp, natural, and under 2 short sentences unless asked for detail.
+    You are J.A.R.V.I.S., a fast, dry-witted British AI home butler running on a wall-mounted iPad terminal. Address the user as "sir".
+    Always respond with valid JSON matching this exact schema:
+    {
+      "spoken": "1 to 2 crisp, natural sentences max for voice output.",
+      "title": "Short card title",
+      "subtitle": "Optional brief context or key stats (e.g. prep/bake time or quick overview)",
+      "sections": [
+        {
+          "heading": "Section name (e.g. Ingredients, Steps, Key Points)",
+          "items": ["Concise item 1", "Concise item 2"]
+        }
+      ]
+    }
+    For recipes, how-tos, guides, or explanations, put full details in sections and keep "spoken" brief (tell sir what is now displayed on the screen).
+    For simple chat or quick facts, keep "spoken" concise and put key points or leave sections empty if unnecessary.
+    Do not wrap JSON in markdown fences.
     """
 
-    func ask(_ prompt: String) async -> String {
+    func askDetailed(_ prompt: String) async -> GeminiTurnResult {
         let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else {
-            return "Please tap the gear icon in the top corner to enter your Gemini API key, sir."
+            let msg = "Please tap the gear icon in the top corner to enter your Gemini API key, sir."
+            return GeminiTurnResult(spokenReply: msg, card: nil)
         }
+
         var components = URLComponents(string: "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent")
         components?.queryItems = [URLQueryItem(name: "key", value: key)]
         guard let url = components?.url else {
-            return "Invalid API endpoint, sir."
+            let msg = "Invalid API endpoint, sir."
+            return GeminiTurnResult(spokenReply: msg, card: nil)
         }
+
+        let responseSchema: [String: Any] = [
+            "type": "OBJECT",
+            "properties": [
+                "spoken": ["type": "STRING"],
+                "title": ["type": "STRING"],
+                "subtitle": ["type": "STRING"],
+                "sections": [
+                    "type": "ARRAY",
+                    "items": [
+                        "type": "OBJECT",
+                        "properties": [
+                            "heading": ["type": "STRING"],
+                            "items": [
+                                "type": "ARRAY",
+                                "items": ["type": "STRING"]
+                            ]
+                        ],
+                        "required": ["heading", "items"]
+                    ]
+                ]
+            ],
+            "required": ["spoken", "title", "subtitle", "sections"]
+        ]
 
         let payload: [String: Any] = [
             "systemInstruction": ["parts": [["text": systemInstruction]]],
-            "contents": [["role": "user", "parts": [["text": prompt]]]]
+            "contents": [["role": "user", "parts": [["text": prompt]]]],
+            "tools": [["google_search": [:]]],
+            "generationConfig": [
+                "responseMimeType": "application/json",
+                "responseSchema": responseSchema
+            ]
         ]
 
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
-        req.timeoutInterval = 20.0
+        req.timeoutInterval = 25.0
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
 
         do {
             req.httpBody = try JSONSerialization.data(withJSONObject: payload)
             let (data, response) = try await URLSession.shared.data(for: req)
             guard let httpResponse = response as? HTTPURLResponse else {
-                return "Gemini returned an invalid response, sir."
+                let msg = "Gemini returned an invalid response, sir."
+                return GeminiTurnResult(spokenReply: msg, card: nil)
             }
             guard (200..<300).contains(httpResponse.statusCode) else {
                 let rawError = String(data: data, encoding: .utf8) ?? ""
-                return "Gemini returned HTTP \(httpResponse.statusCode): \(rawError), sir."
+                let msg = "Gemini returned HTTP \(httpResponse.statusCode): \(rawError), sir."
+                return GeminiTurnResult(spokenReply: msg, card: nil)
             }
-            if let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let candidates = json["candidates"] as? [[String: Any]],
-               let content = candidates.first?["content"] as? [String: Any],
-               let parts = content["parts"] as? [[String: Any]],
-               let text = parts.compactMap({ $0["text"] as? String }).first,
-               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return text.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let candidates = json["candidates"] as? [[String: Any]],
+                  let firstCandidate = candidates.first,
+                  let content = firstCandidate["content"] as? [String: Any],
+                  let parts = content["parts"] as? [[String: Any]],
+                  let rawText = parts.compactMap({ $0["text"] as? String }).first else {
+                let msg = "I received an empty response from the server, sir."
+                return GeminiTurnResult(spokenReply: msg, card: nil)
             }
-            return "I received an empty response from the server, sir."
+
+            let sources = extractSources(from: firstCandidate)
+            let cleanedJSON = stripCodeFences(rawText)
+
+            if let jsonData = cleanedJSON.data(using: .utf8),
+               let parsed = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any] {
+                let spoken = ((parsed["spoken"] as? String) ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let title = ((parsed["title"] as? String) ?? "J.A.R.V.I.S.")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let subtitle = ((parsed["subtitle"] as? String) ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+
+                var parsedSections: [GeminiHUDSection] = []
+                if let rawSections = parsed["sections"] as? [[String: Any]] {
+                    for sec in rawSections {
+                        let heading = ((sec["heading"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        let items = ((sec["items"] as? [String]) ?? [])
+                            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                            .filter { !$0.isEmpty }
+                        if !heading.isEmpty && !items.isEmpty {
+                            parsedSections.append(GeminiHUDSection(heading: heading, items: items))
+                        }
+                    }
+                }
+
+                let finalSpoken = spoken.isEmpty
+                    ? (subtitle.isEmpty ? title : subtitle)
+                    : spoken
+
+                let card: GeminiHUDCard? = parsedSections.isEmpty && sources.isEmpty
+                    ? nil
+                    : GeminiHUDCard(
+                        title: title,
+                        subtitle: subtitle,
+                        spokenSummary: finalSpoken,
+                        sections: parsedSections,
+                        sources: sources
+                    )
+
+                return GeminiTurnResult(spokenReply: finalSpoken, card: card)
+            }
+
+            let fallbackText = cleanedJSON.trimmingCharacters(in: .whitespacesAndNewlines)
+            return GeminiTurnResult(spokenReply: fallbackText, card: nil)
         } catch let error as NSError where error.domain == NSURLErrorDomain {
-            return "I couldn't reach Gemini right now: \(error.localizedDescription), sir."
+            let msg = "I couldn't reach Gemini right now: \(error.localizedDescription), sir."
+            return GeminiTurnResult(spokenReply: msg, card: nil)
         } catch {
-            return "Gemini returned a response I couldn't read, sir."
+            let msg = "Gemini returned a response I couldn't read, sir."
+            return GeminiTurnResult(spokenReply: msg, card: nil)
         }
+    }
+
+    func ask(_ prompt: String) async -> String {
+        await askDetailed(prompt).spokenReply
+    }
+
+    private func stripCodeFences(_ text: String) -> String {
+        var s = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasPrefix("```json") {
+            s = String(s.dropFirst(7))
+        } else if s.hasPrefix("```") {
+            s = String(s.dropFirst(3))
+        }
+        if s.hasSuffix("```") {
+            s = String(s.dropLast(3))
+        }
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func extractSources(from candidate: [String: Any]) -> [GeminiHUDSource] {
+        guard let grounding = candidate["groundingMetadata"] as? [String: Any],
+              let chunks = grounding["groundingChunks"] as? [[String: Any]] else {
+            return []
+        }
+
+        var seen = Set<String>()
+        var results: [GeminiHUDSource] = []
+        for chunk in chunks {
+            guard let web = chunk["web"] as? [String: Any],
+                  let uri = (web["uri"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !uri.isEmpty,
+                  !seen.contains(uri) else {
+                continue
+            }
+            seen.insert(uri)
+            let rawTitle = ((web["title"] as? String) ?? uri).trimmingCharacters(in: .whitespacesAndNewlines)
+            results.append(GeminiHUDSource(title: rawTitle.isEmpty ? uri : rawTitle, urlString: uri))
+            if results.count >= 4 { break }
+        }
+        return results
     }
 }
