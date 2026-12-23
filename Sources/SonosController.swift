@@ -1,9 +1,17 @@
 import Foundation
 
-struct SonosZone: Equatable {
+struct SonosZone: Equatable, Identifiable {
+    var id: String { ip }
     let key: String
     let displayName: String
     let ip: String
+}
+
+struct SonosFavorite: Equatable, Identifiable {
+    let id: String
+    let title: String
+    let uri: String
+    let metaData: String
 }
 
 final class SonosController {
@@ -24,10 +32,112 @@ final class SonosController {
 
         for ip in candidateIPs {
             if let discovered = try? await fetchZones(from: ip), !discovered.isEmpty {
-                self.zones = discovered.sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+                self.zones = discovered.sorted {
+                    $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending
+                }
                 return
             }
         }
+    }
+
+    /// Fetches Spotify playlists & favorites saved in My Sonos (FV:2).
+    func fetchFavorites() async -> [SonosFavorite] {
+        var candidateIPs = zones.map(\.ip)
+        for ip in seedIPs where !candidateIPs.contains(ip) {
+            candidateIPs.append(ip)
+        }
+
+        let service = "urn:schemas-upnp-org:service:ContentDirectory:1"
+        let body = """
+        <ObjectID>FV:2</ObjectID>
+        <BrowseFlag>BrowseDirectChildren</BrowseFlag>
+        <Filter>*</Filter>
+        <StartingIndex>0</StartingIndex>
+        <RequestedCount>100</RequestedCount>
+        <SortCriteria></SortCriteria>
+        """
+
+        for ip in candidateIPs {
+            if let responseXML = try? await postSOAP(
+                ip: ip,
+                path: "/MediaServer/ContentDirectory/Control",
+                service: service,
+                action: "Browse",
+                bodyXML: body
+            ) {
+                let parsed = parseFavorites(from: responseXML)
+                if !parsed.isEmpty {
+                    return parsed
+                }
+            }
+        }
+        return []
+    }
+
+    /// Replaces the current speaker stream/queue with the chosen favorite playlist and starts playing.
+    func playFavorite(_ favorite: SonosFavorite, on zone: SonosZone) async -> String {
+        do {
+            let escapedURI = escapeXML(favorite.uri)
+            let escapedMeta = escapeXML(favorite.metaData)
+
+            let setBody = """
+            <InstanceID>0</InstanceID>
+            <CurrentURI>\(escapedURI)</CurrentURI>
+            <CurrentURIMetaData>\(escapedMeta)</CurrentURIMetaData>
+            """
+            try await sendAVTransport(ip: zone.ip, action: "SetAVTransportURI", bodyXML: setBody)
+            try await sendAVTransport(ip: zone.ip, action: "Play", bodyXML: "<InstanceID>0</InstanceID><Speed>1</Speed>")
+            return "Playing \(favorite.title) on \(zone.displayName), sir."
+        } catch {
+            return "I couldn't start \(favorite.title) on \(zone.displayName): \(error.localizedDescription)"
+        }
+    }
+
+    private func parseFavorites(from responseXML: String) -> [SonosFavorite] {
+        guard let start = responseXML.range(of: "<Result>"),
+              let end = responseXML.range(of: "</Result>") else {
+            return []
+        }
+
+        let didlXML = unescapeXML(String(responseXML[start.upperBound..<end.lowerBound]))
+        let itemPattern = #"<item\b[^>]*>.*?</item>"#
+        guard let regex = try? NSRegularExpression(pattern: itemPattern, options: [.dotMatchesLineSeparators]) else {
+            return []
+        }
+
+        let matches = regex.matches(in: didlXML, range: NSRange(didlXML.startIndex..., in: didlXML))
+        var favorites: [SonosFavorite] = []
+
+        for match in matches {
+            guard let range = Range(match.range, in: didlXML) else { continue }
+            let itemXML = String(didlXML[range])
+
+            let title = tagValue("dc:title", in: itemXML)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let uri = tagValue("res", in: itemXML)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let meta = tagValue("r:resMD", in: itemXML) ?? ""
+
+            guard !title.isEmpty, !uri.isEmpty else { continue }
+            favorites.append(
+                SonosFavorite(
+                    id: "\(title)|\(uri)",
+                    title: title,
+                    uri: uri,
+                    metaData: meta
+                )
+            )
+        }
+
+        return favorites
+    }
+
+    private func tagValue(_ tagName: String, in xml: String) -> String? {
+        let pattern = #"<\Q\#(tagName)\E\b[^>]*>(.*?)</\Q\#(tagName)\E>"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.dotMatchesLineSeparators]),
+              let match = regex.firstMatch(in: xml, range: NSRange(xml.startIndex..., in: xml)),
+              let valRange = Range(match.range(at: 1), in: xml) else {
+            return nil
+        }
+        return unescapeXML(String(xml[valRange]))
     }
 
     private func fetchZones(from ip: String) async throws -> [SonosZone] {
@@ -60,7 +170,6 @@ final class SonosController {
             guard let range = Range(match.range, in: stateXML) else { continue }
             let tag = String(stateXML[range])
 
-            // Skip hidden/bonded satellite speakers (stereo pairs, subs, surrounds)
             if attribute("Invisible", in: tag) == "1" { continue }
 
             guard let zoneName = attribute("ZoneName", in: tag)?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -96,6 +205,14 @@ final class SonosController {
          .replacingOccurrences(of: "&amp;", with: "&")
     }
 
+    private func escapeXML(_ s: String) -> String {
+        s.replacingOccurrences(of: "&", with: "&amp;")
+         .replacingOccurrences(of: "<", with: "&lt;")
+         .replacingOccurrences(of: ">", with: "&gt;")
+         .replacingOccurrences(of: "\"", with: "&quot;")
+         .replacingOccurrences(of: "'", with: "&apos;")
+    }
+
     func normalize(_ text: String) -> String {
         var s = text.lowercased()
         for bad in ["ø", "Ø", "ö", "Ö"] { s = s.replacingOccurrences(of: bad, with: "oe") }
@@ -110,7 +227,6 @@ final class SonosController {
         let norm = normalize(spoken)
         let tokens = Set(norm.split(separator: " ").map(String.init))
 
-        // 1. Dynamic match against whatever names are currently in the Sonos app
         for zone in zones {
             let zoneNorm = normalize(zone.displayName)
             if !zoneNorm.isEmpty && (norm.contains(zoneNorm) || zoneNorm.contains(norm)) {
@@ -122,7 +238,6 @@ final class SonosController {
             }
         }
 
-        // 2. Fallback Danish/English aliases
         if tokens.contains("kokken") || tokens.contains("kitchen") || tokens.contains("cooking") {
             return zones.first { $0.ip == "10.0.0.19" } ?? zones.first { normalize($0.displayName).contains("kitchen") || normalize($0.displayName).contains("koekken") }
         }
