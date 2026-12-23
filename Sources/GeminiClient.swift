@@ -1,4 +1,4 @@
-﻿import Foundation
+import Foundation
 
 final class GeminiClient {
     static let shared = GeminiClient()
@@ -18,7 +18,7 @@ final class GeminiClient {
         guard !key.isEmpty else {
             return "Please tap the gear icon in the top corner to enter your Gemini API key, sir."
         }
-        var components = URLComponents(string: "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent")
+        var components = URLComponents(string: "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent")
         components?.queryItems = [URLQueryItem(name: "key", value: key)]
         guard let url = components?.url else {
             return "Invalid API endpoint, sir."
@@ -26,8 +26,7 @@ final class GeminiClient {
 
         let payload: [String: Any] = [
             "systemInstruction": ["parts": [["text": systemInstruction]]],
-            "contents": [["role": "user", "parts": [["text": prompt]]]],
-            "generationConfig": ["temperature": 0.4, "maxOutputTokens": 180]
+            "contents": [["role": "user", "parts": [["text": prompt]]]]
         ]
 
         var req = URLRequest(url: url)
@@ -42,7 +41,8 @@ final class GeminiClient {
                 return "Gemini returned an invalid response, sir."
             }
             guard (200..<300).contains(httpResponse.statusCode) else {
-                return "Gemini returned an error (HTTP \(httpResponse.statusCode)), sir."
+                let rawError = String(data: data, encoding: .utf8) ?? ""
+                return "Gemini returned HTTP \(httpResponse.statusCode): \(rawError), sir."
             }
             if let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                let candidates = json["candidates"] as? [[String: Any]],
