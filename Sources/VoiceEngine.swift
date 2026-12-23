@@ -35,7 +35,7 @@ enum MusicSettings {
 
     static var knownSpeakers: [String] {
         get {
-            let raw = defaults.string(forKey: "known_speakers") ?? "Køkken, Badeværelse, Gæstetoilet"
+            let raw = defaults.string(forKey: "known_speakers") ?? "Kitchen, Badeværelse, Gæstetoilet"
             return raw
                 .split(separator: ",")
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -45,7 +45,7 @@ enum MusicSettings {
     }
 
     static var rawSpeakersText: String {
-        get { defaults.string(forKey: "known_speakers") ?? "Køkken, Badeværelse, Gæstetoilet" }
+        get { defaults.string(forKey: "known_speakers") ?? "Kitchen, Badeværelse, Gæstetoilet" }
         set { defaults.set(newValue, forKey: "known_speakers") }
     }
 }
@@ -65,6 +65,8 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     @Published var audioLevel: CGFloat = 0.0
     @Published var activeCard: GeminiHUDCard? = nil
     @Published var pendingMusicPrompt: String? = nil
+    @Published var sonosFavorites: [SonosFavorite] = []
+    @Published var selectedSpeakerIP: String = "10.0.0.19"
 
     private let audioEngine = AVAudioEngine()
     private let speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
@@ -120,7 +122,7 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
                             return
                         }
                         self.lastReply = "Systems online, sir."
-                          Task { await SonosController.shared.refreshZones() }
+                        Task { await SonosController.shared.refreshZones() }
                         self.restartRecognitionSession()
                     }
                 }
@@ -182,6 +184,48 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
                 sources: []
             )
             self.speak("I couldn't find a speaker called \(cleaned), sir. Available speakers are \(available).")
+        }
+    }
+
+    func loadPlaylists() {
+        Task {
+            await SonosController.shared.refreshZones()
+            let favs = await SonosController.shared.fetchFavorites()
+            self.sonosFavorites = favs
+            if self.selectedSpeakerIP.isEmpty, let first = SonosController.shared.zones.first {
+                self.selectedSpeakerIP = first.ip
+            }
+        }
+    }
+
+    func playPlaylist(_ favorite: SonosFavorite) {
+        let zone = SonosController.shared.zones.first(where: { $0.ip == selectedSpeakerIP })
+            ?? SonosController.shared.zones.first
+        guard let zone else {
+            speak("I couldn't find any Sonos speakers right now, sir.")
+            return
+        }
+
+        state = .thinking
+        Task {
+            let result = await SonosController.shared.playFavorite(favorite, on: zone)
+            self.activeCard = GeminiHUDCard(
+                title: favorite.title,
+                subtitle: "Playing on \(zone.displayName)",
+                spokenSummary: result,
+                sections: [
+                    GeminiHUDSection(
+                        heading: "Now Playing",
+                        items: [
+                            "Playlist: \(favorite.title)",
+                            "Speaker: \(zone.displayName) (\(zone.ip))",
+                            "Source: \(MusicSettings.defaultProvider)"
+                        ]
+                    )
+                ],
+                sources: []
+            )
+            self.speak(result)
         }
     }
 
