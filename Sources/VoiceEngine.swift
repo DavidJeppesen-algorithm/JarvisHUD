@@ -56,8 +56,10 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     private var latestPartial: String = ""
 
     override init() {
-        super.init()
-        synthesizer.delegate = self
+    super.init()
+    UserDefaults.standard.set("s3-pro-free", forKey: "fish_audio_model")
+    synthesizer.delegate = self
+}
     }
 
     func startSystem() {
