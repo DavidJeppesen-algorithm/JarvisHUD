@@ -48,7 +48,7 @@ final class GeminiClient {
       ]
     }
     For recipes, how-tos, guides, or explanations, put full details in sections and keep "spoken" brief (tell sir what is now displayed on the screen).
-    For simple chat or quick facts, keep "spoken" concise and put key points or leave sections empty if unnecessary.
+    For simple chat or quick facts, keep "spoken" concise and leave "sections" empty.
     Do not wrap JSON in markdown fences.
     """
 
@@ -93,7 +93,6 @@ final class GeminiClient {
         let payload: [String: Any] = [
             "systemInstruction": ["parts": [["text": systemInstruction]]],
             "contents": [["role": "user", "parts": [["text": prompt]]]],
-            "tools": [["google_search": [:]]],
             "generationConfig": [
                 "responseMimeType": "application/json",
                 "responseSchema": responseSchema
@@ -128,7 +127,6 @@ final class GeminiClient {
                 return GeminiTurnResult(spokenReply: msg, card: nil)
             }
 
-            let sources = extractSources(from: firstCandidate)
             let cleanedJSON = stripCodeFences(rawText)
 
             if let jsonData = cleanedJSON.data(using: .utf8),
@@ -157,14 +155,14 @@ final class GeminiClient {
                     ? (subtitle.isEmpty ? title : subtitle)
                     : spoken
 
-                let card: GeminiHUDCard? = parsedSections.isEmpty && sources.isEmpty
+                let card: GeminiHUDCard? = parsedSections.isEmpty
                     ? nil
                     : GeminiHUDCard(
                         title: title,
                         subtitle: subtitle,
                         spokenSummary: finalSpoken,
                         sections: parsedSections,
-                        sources: sources
+                        sources: []
                     )
 
                 return GeminiTurnResult(spokenReply: finalSpoken, card: card)
@@ -196,28 +194,5 @@ final class GeminiClient {
             s = String(s.dropLast(3))
         }
         return s.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private func extractSources(from candidate: [String: Any]) -> [GeminiHUDSource] {
-        guard let grounding = candidate["groundingMetadata"] as? [String: Any],
-              let chunks = grounding["groundingChunks"] as? [[String: Any]] else {
-            return []
-        }
-
-        var seen = Set<String>()
-        var results: [GeminiHUDSource] = []
-        for chunk in chunks {
-            guard let web = chunk["web"] as? [String: Any],
-                  let uri = (web["uri"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !uri.isEmpty,
-                  !seen.contains(uri) else {
-                continue
-            }
-            seen.insert(uri)
-            let rawTitle = ((web["title"] as? String) ?? uri).trimmingCharacters(in: .whitespacesAndNewlines)
-            results.append(GeminiHUDSource(title: rawTitle.isEmpty ? uri : rawTitle, urlString: uri))
-            if results.count >= 4 { break }
-        }
-        return results
     }
 }
