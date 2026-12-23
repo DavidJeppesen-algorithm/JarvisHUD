@@ -1,174 +1,265 @@
-﻿import SwiftUI
+import SwiftUI
 
 struct HUDView: View {
-    @StateObject private var engine = VoiceEngine()
-    @State private var spinSlow: Double = 0
-    @State private var spinFast: Double = 0
+    @ObservedObject var voiceEngine: VoiceEngine
     @State private var showSettings = false
-    @State private var apiKeyInput = GeminiClient.shared.apiKey
-    @State private var fishAPIKeyInput = FishAudioSettings.apiKey
-    @State private var fishReferenceIDInput = FishAudioSettings.referenceID
-    @State private var fishModelInput = FishAudioSettings.model
-
-    private var accentColor: Color {
-        switch engine.state {
-        case .standby: return Color(red: 0.0, green: 0.82, blue: 1.0)
-        case .listening: return Color(red: 0.15, green: 1.0, blue: 0.65)
-        case .thinking: return Color(red: 1.0, green: 0.72, blue: 0.15)
-        case .speaking: return Color(red: 0.25, green: 0.90, blue: 1.0)
-        }
-    }
+    @State private var geminiKeyInput = ""
+    @State private var fishKeyInput = ""
+    @State private var fishRefInput = ""
 
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
-
-            RadialGradient(
-                colors: [accentColor.opacity(0.18), Color.black],
-                center: .center,
-                startRadius: 20,
-                endRadius: 460
+            LinearGradient(
+                colors: [Color(red: 0.04, green: 0.06, blue: 0.11), Color(red: 0.01, green: 0.02, blue: 0.04)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
             )
             .ignoresSafeArea()
 
-            VStack(spacing: 28) {
-                HStack {
-                    Text("J.A.R.V.I.S. // HOME TERMINAL")
-                        .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(accentColor.opacity(0.85))
-                    Spacer()
-                    Text(engine.state.rawValue)
-                        .font(.system(size: 13, weight: .bold, design: .monospaced))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 5)
-                        .background(accentColor.opacity(0.15))
-                        .clipShape(Capsule())
-                        .foregroundStyle(accentColor)
-                    Button {
-                        apiKeyInput = GeminiClient.shared.apiKey
-                        fishAPIKeyInput = FishAudioSettings.apiKey
-                        fishReferenceIDInput = FishAudioSettings.referenceID
-                        fishModelInput = FishAudioSettings.model
-                        showSettings = true
-                    } label: {
-                        Image(systemName: "gearshape")
-                            .font(.system(size: 16))
-                            .foregroundStyle(accentColor.opacity(0.75))
-                            .padding(8)
-                    }
+            VStack(spacing: 18) {
+                topBar
+
+                if let card = voiceEngine.activeCard {
+                    hudCardView(card)
+                } else {
+                    Spacer(minLength: 12)
+                    statusCore
+                    Spacer(minLength: 12)
                 }
-                .padding(.horizontal, 28)
-                .padding(.top, 16)
 
-                Spacer()
-
-                Button {
-                    engine.manualTapWake()
-                } label: {
-                    ZStack {
-                        Circle()
-                            .stroke(accentColor.opacity(0.22), lineWidth: 2)
-                            .frame(width: 310, height: 310)
-
-                        Circle()
-                            .trim(from: 0.05, to: 0.42)
-                            .stroke(accentColor.opacity(0.7), style: StrokeStyle(lineWidth: 4, lineCap: .round))
-                            .frame(width: 270, height: 270)
-                            .rotationEffect(.degrees(spinSlow))
-
-                        Circle()
-                            .trim(from: 0.55, to: 0.92)
-                            .stroke(accentColor.opacity(0.7), style: StrokeStyle(lineWidth: 4, lineCap: .round))
-                            .frame(width: 270, height: 270)
-                            .rotationEffect(.degrees(spinSlow))
-
-                        Circle()
-                            .stroke(accentColor, style: StrokeStyle(lineWidth: 3, dash: [8, 12]))
-                            .frame(width: 215, height: 215)
-                            .rotationEffect(.degrees(spinFast))
-
-                        Circle()
-                            .fill(accentColor.opacity(0.14 + engine.audioLevel * 0.35))
-                            .frame(width: 155 + engine.audioLevel * 28, height: 155 + engine.audioLevel * 28)
-                            .overlay(
-                                Circle().stroke(accentColor, lineWidth: 2.5)
-                            )
-
-                        VStack(spacing: 6) {
-                            Text("J.A.R.V.I.S.")
-                                .font(.system(size: 20, weight: .bold, design: .monospaced))
-                                .foregroundStyle(.white)
-                            Text("TAP OR SAY \"HEY JARVIS\"")
-                                .font(.system(size: 10, weight: .medium, design: .monospaced))
-                                .foregroundStyle(accentColor)
-                        }
-                    }
-                }
-                .buttonStyle(.plain)
-
-                Spacer()
-
-                VStack(spacing: 10) {
-                    if !engine.lastHeard.isEmpty {
-                        Text("> \(engine.lastHeard)")
-                            .font(.system(size: 15, design: .monospaced))
-                            .foregroundStyle(.white.opacity(0.65))
-                            .lineLimit(2)
-                    }
-                    Text(engine.lastReply)
-                        .font(.system(size: 19, weight: .medium, design: .rounded))
-                        .foregroundStyle(.white)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 36)
-                        .lineLimit(3)
-                }
-                .padding(.bottom, 34)
+                statusFooter
             }
+            .padding(24)
         }
+        .preferredColorScheme(.dark)
         .onAppear {
-            UIApplication.shared.isIdleTimerDisabled = true
-            engine.startSystem()
-            withAnimation(.linear(duration: 18).repeatForever(autoreverses: false)) { spinSlow = 360 }
-            withAnimation(.linear(duration: 10).repeatForever(autoreverses: false)) { spinFast = -360 }
+            loadSettingsInputs()
+            voiceEngine.startSystem()
         }
         .sheet(isPresented: $showSettings) {
-            NavigationView {
-                Form {
-                    Section("Gemini API Key") {
-                        SecureField("AIza...", text: $apiKeyInput)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                    }
-                    Section("Fish Audio TTS") {
-                        SecureField("Fish Audio API key", text: $fishAPIKeyInput)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        TextField("Reference ID", text: $fishReferenceIDInput)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        TextField("Model", text: $fishModelInput)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                    }
-                    Section("Sonos Speakers") {
-                        Text("Køkken — 10.0.0.19")
-                        Text("Badeværelse — 10.0.0.238")
-                        Text("Gæstetoilet — 10.0.0.88")
+            settingsSheet
+        }
+    }
+
+    private var topBar: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(statusColor)
+                    .frame(width: 10, height: 10)
+                Text(voiceEngine.state.rawValue)
+                    .font(.system(.caption, design: .monospaced).weight(.semibold))
+                    .foregroundColor(.white.opacity(0.85))
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Color.white.opacity(0.06))
+            .clipShape(Capsule())
+
+            Spacer()
+
+            Button(action: { voiceEngine.manualTapWake() }) {
+                Label("Wake", systemImage: "mic.fill")
+                    .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                    .foregroundColor(.cyan)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(Color.cyan.opacity(0.12))
+                    .clipShape(Capsule())
+            }
+
+            Button(action: {
+                loadSettingsInputs()
+                showSettings = true
+            }) {
+                Image(systemName: "gearshape.fill")
+                    .font(.title3)
+                    .foregroundColor(.white.opacity(0.8))
+                    .padding(8)
+                    .background(Color.white.opacity(0.06))
+                    .clipShape(Circle())
+            }
+        }
+    }
+
+    private var statusCore: some View {
+        VStack(spacing: 16) {
+            ZStack {
+                Circle()
+                    .stroke(statusColor.opacity(0.25), lineWidth: 3)
+                    .frame(width: 140, height: 140)
+                Circle()
+                    .fill(statusColor.opacity(0.12 + Double(voiceEngine.audioLevel) * 0.25))
+                    .frame(width: 112 + voiceEngine.audioLevel * 24, height: 112 + voiceEngine.audioLevel * 24)
+                Image(systemName: "waveform")
+                    .font(.system(size: 36, weight: .light))
+                    .foregroundColor(statusColor)
+            }
+
+            Text("J.A.R.V.I.S.")
+                .font(.system(.title2, design: .monospaced).weight(.bold))
+                .tracking(4)
+                .foregroundColor(.white)
+
+            Text(voiceEngine.lastReply)
+                .font(.system(.title3, design: .rounded))
+                .foregroundColor(.white.opacity(0.9))
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 20)
+        }
+    }
+
+    private func hudCardView(_ card: GeminiHUDCard) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(card.title)
+                        .font(.system(.title2, design: .rounded).weight(.bold))
+                        .foregroundColor(.white)
+                    if !card.subtitle.isEmpty {
+                        Text(card.subtitle)
+                            .font(.system(.subheadline, design: .rounded))
+                            .foregroundColor(.cyan.opacity(0.9))
                     }
                 }
-                .navigationTitle("J.A.R.V.I.S. Config")
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Save") {
-                            GeminiClient.shared.apiKey = apiKeyInput
-                            FishAudioSettings.apiKey = fishAPIKeyInput
-                            FishAudioSettings.referenceID = fishReferenceIDInput
-                            FishAudioSettings.model = fishModelInput
-                            showSettings = false
+
+                Spacer()
+
+                Button(action: { voiceEngine.clearCard() }) {
+                    Label("Close", systemImage: "xmark")
+                        .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                        .foregroundColor(.white.opacity(0.85))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(Color.white.opacity(0.1))
+                        .clipShape(Capsule())
+                }
+            }
+
+            Divider()
+                .background(Color.white.opacity(0.15))
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    ForEach(card.sections) { section in
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(section.heading.uppercased())
+                                .font(.system(.caption, design: .monospaced).weight(.bold))
+                                .foregroundColor(.cyan)
+
+                            ForEach(Array(section.items.enumerated()), id: \.offset) { index, item in
+                                HStack(alignment: .top, spacing: 10) {
+                                    Text("\(index + 1).")
+                                        .font(.system(.body, design: .monospaced))
+                                        .foregroundColor(.white.opacity(0.5))
+                                    Text(item)
+                                        .font(.system(.body, design: .rounded))
+                                        .foregroundColor(.white.opacity(0.92))
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
                         }
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.white.opacity(0.04))
+                        .cornerRadius(12)
+                    }
+
+                    if !card.sources.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("SOURCES")
+                                .font(.system(.caption, design: .monospaced).weight(.bold))
+                                .foregroundColor(.white.opacity(0.6))
+
+                            ForEach(card.sources) { source in
+                                if let url = URL(string: source.urlString) {
+                                    Link(destination: url) {
+                                        HStack(spacing: 6) {
+                                            Image(systemName: "arrow.up.right.square")
+                                            Text(source.title)
+                                                .lineLimit(1)
+                                        }
+                                        .font(.system(.footnote, design: .rounded))
+                                        .foregroundColor(.cyan)
+                                    }
+                                }
+                            }
+                        }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.white.opacity(0.03))
+                        .cornerRadius(10)
+                    }
+                }
+                .padding(.bottom, 6)
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.white.opacity(0.05))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18)
+                .stroke(Color.cyan.opacity(0.25), lineWidth: 1)
+        )
+        .cornerRadius(18)
+    }
+
+    private var statusFooter: some View {
+        HStack {
+            Text(voiceEngine.lastHeard.isEmpty ? "Say \"Hey Jarvis\"..." : "Heard: \"\(voiceEngine.lastHeard)\"")
+                .font(.system(.footnote, design: .monospaced))
+                .foregroundColor(.white.opacity(0.6))
+                .lineLimit(1)
+            Spacer()
+            if voiceEngine.activeCard != nil {
+                Text(voiceEngine.lastReply)
+                    .font(.system(.footnote, design: .rounded))
+                    .foregroundColor(.white.opacity(0.75))
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    private var statusColor: Color {
+        switch voiceEngine.state {
+        case .standby: return .cyan
+        case .listening: return .green
+        case .thinking: return .orange
+        case .speaking: return .blue
+        }
+    }
+
+    private var settingsSheet: some View {
+        NavigationView {
+            Form {
+                Section(header: Text("Gemini")) {
+                    SecureField("Gemini API Key", text: $geminiKeyInput)
+                }
+                Section(header: Text("Fish Audio")) {
+                    SecureField("Fish Audio API Key", text: $fishKeyInput)
+                    TextField("Reference Voice ID", text: $fishRefInput)
+                }
+            }
+            .navigationTitle("J.A.R.V.I.S. Settings")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { showSettings = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        GeminiClient.shared.apiKey = geminiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                        FishAudioSettings.apiKey = fishKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                        FishAudioSettings.referenceID = fishRefInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                        showSettings = false
                     }
                 }
             }
         }
+    }
+
+    private func loadSettingsInputs() {
+        geminiKeyInput = GeminiClient.shared.apiKey
+        fishKeyInput = FishAudioSettings.apiKey
+        fishRefInput = FishAudioSettings.referenceID
     }
 }
