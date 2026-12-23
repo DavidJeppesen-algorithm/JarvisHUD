@@ -3,11 +3,12 @@ import SwiftUI
 struct HUDView: View {
     @ObservedObject var voiceEngine: VoiceEngine
     @State private var showSettings = false
+    @State private var showPlaylistSidebar = false
     @State private var geminiKeyInput = ""
     @State private var fishKeyInput = ""
     @State private var fishRefInput = ""
     @State private var musicProviderInput = "Spotify"
-    @State private var speakersInput = "Living Room, Kitchen, Bedroom, Studio"
+    @State private var speakersInput = "Kitchen, Badeværelse, Gæstetoilet"
 
     var body: some View {
         ZStack {
@@ -39,11 +40,32 @@ struct HUDView: View {
             }
             .padding(22)
             .animation(.easeOut(duration: 0.22), value: voiceEngine.activeCard != nil)
+
+            if showPlaylistSidebar {
+                Color.black.opacity(0.45)
+                    .ignoresSafeArea()
+                    .onTapGesture {
+                        withAnimation(.easeInOut(duration: 0.24)) {
+                            showPlaylistSidebar = false
+                        }
+                    }
+                    .transition(.opacity)
+            }
+
+            HStack(spacing: 0) {
+                if showPlaylistSidebar {
+                    playlistSidebar
+                        .transition(.move(edge: .leading))
+                }
+                Spacer()
+            }
+            .ignoresSafeArea(edges: .vertical)
         }
         .preferredColorScheme(.dark)
         .onAppear {
             loadSettingsInputs()
             voiceEngine.startSystem()
+            voiceEngine.loadPlaylists()
         }
         .sheet(isPresented: $showSettings) {
             settingsSheet
@@ -52,6 +74,30 @@ struct HUDView: View {
 
     private var hudHeader: some View {
         HStack(spacing: 12) {
+            Button(action: {
+                voiceEngine.loadPlaylists()
+                withAnimation(.easeInOut(duration: 0.24)) {
+                    showPlaylistSidebar.toggle()
+                }
+            }) {
+                HStack(spacing: 6) {
+                    Image(systemName: "music.note.list")
+                        .font(.system(size: 14, weight: .semibold))
+                    Text("PLAYLISTS")
+                        .font(.system(.caption, design: .monospaced).weight(.bold))
+                        .tracking(1.2)
+                }
+                .foregroundColor(.cyan)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(Color.black.opacity(0.45))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(Color.cyan.opacity(0.45), lineWidth: 1)
+                )
+                .cornerRadius(6)
+            }
+
             HStack(spacing: 8) {
                 Circle()
                     .fill(accentColor)
@@ -97,6 +143,125 @@ struct HUDView: View {
                     .clipShape(Circle())
             }
         }
+    }
+
+    private var playlistSidebar: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("PLAYLISTS")
+                    .font(.system(.headline, design: .monospaced).weight(.bold))
+                    .tracking(1.5)
+                    .foregroundColor(.cyan)
+
+                Spacer()
+
+                Button(action: { voiceEngine.loadPlaylists() }) {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(.cyan)
+                        .padding(6)
+                }
+
+                Button(action: {
+                    withAnimation(.easeInOut(duration: 0.24)) {
+                        showPlaylistSidebar = false
+                    }
+                }) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundColor(.white.opacity(0.8))
+                        .padding(6)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("SPEAKER")
+                    .font(.system(.caption2, design: .monospaced).weight(.bold))
+                    .foregroundColor(.white.opacity(0.6))
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(SonosController.shared.zones) { zone in
+                            let isSelected = voiceEngine.selectedSpeakerIP == zone.ip
+                            Button(action: {
+                                voiceEngine.selectedSpeakerIP = zone.ip
+                            }) {
+                                Text(zone.displayName)
+                                    .font(.system(.caption, design: .monospaced).weight(.semibold))
+                                    .foregroundColor(isSelected ? .black : .cyan)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(isSelected ? Color.cyan : Color.cyan.opacity(0.12))
+                                    .cornerRadius(6)
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle()
+                .fill(Color.cyan.opacity(0.25))
+                .frame(height: 1)
+
+            if voiceEngine.sonosFavorites.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("No playlists found yet.")
+                        .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                        .foregroundColor(.white.opacity(0.85))
+                    Text("Add your Spotify playlists to Favorites in the Sonos app, then tap the refresh icon.")
+                        .font(.system(.caption, design: .rounded))
+                        .foregroundColor(.white.opacity(0.6))
+                }
+                .padding(.top, 8)
+                Spacer()
+            } else {
+                ScrollView {
+                    VStack(spacing: 10) {
+                        ForEach(voiceEngine.sonosFavorites) { favorite in
+                            Button(action: {
+                                voiceEngine.playPlaylist(favorite)
+                                withAnimation(.easeInOut(duration: 0.24)) {
+                                    showPlaylistSidebar = false
+                                }
+                            }) {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "play.circle.fill")
+                                        .font(.system(size: 20))
+                                        .foregroundColor(.cyan)
+                                    Text(favorite.title)
+                                        .font(.system(.subheadline, design: .rounded).weight(.medium))
+                                        .foregroundColor(.white.opacity(0.95))
+                                        .lineLimit(2)
+                                        .multilineTextAlignment(.leading)
+                                    Spacer()
+                                }
+                                .padding(12)
+                                .background(Color.white.opacity(0.05))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10)
+                                        .stroke(Color.cyan.opacity(0.22), lineWidth: 1)
+                                )
+                                .cornerRadius(10)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.bottom, 16)
+                }
+            }
+        }
+        .padding(.top, 42)
+        .padding(.horizontal, 18)
+        .padding(.bottom, 22)
+        .frame(width: 310)
+        .frame(maxHeight: .infinity)
+        .background(Color(red: 0.02, green: 0.05, blue: 0.09).opacity(0.96))
+        .overlay(
+            Rectangle()
+                .fill(Color.cyan.opacity(0.35))
+                .frame(width: 1),
+            alignment: .trailing
+        )
     }
 
     private var jarvisCoreSection: some View {
@@ -281,7 +446,6 @@ private struct JarvisCoreReactorView: View {
 
     var body: some View {
         ZStack {
-            // Static outer frame + GPU-composited spinning rings
             ZStack {
                 Circle()
                     .stroke(accentColor.opacity(0.20), lineWidth: 2)
@@ -301,7 +465,6 @@ private struct JarvisCoreReactorView: View {
                     .rotationEffect(.degrees(spin ? -360 : 0))
                     .animation(.linear(duration: 20).repeatForever(autoreverses: false), value: spin)
 
-                // Uses scaleEffect instead of frame changes for 60fps audio reactivity
                 Circle()
                     .fill(accentColor.opacity(0.16 + Double(min(audioLevel, 1.0)) * 0.25))
                     .frame(width: 152, height: 152)
@@ -314,7 +477,6 @@ private struct JarvisCoreReactorView: View {
             }
             .drawingGroup()
 
-            // Centered text/icon inside the reactor core
             VStack(spacing: 6) {
                 Image(systemName: isListening ? "mic.fill" : "waveform")
                     .font(.system(size: 30, weight: .medium))
