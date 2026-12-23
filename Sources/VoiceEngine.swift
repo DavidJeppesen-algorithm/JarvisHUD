@@ -120,6 +120,7 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
                             return
                         }
                         self.lastReply = "Systems online, sir."
+                          Task { await SonosController.shared.refreshZones() }
                         self.restartRecognitionSession()
                     }
                 }
@@ -140,9 +141,11 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         pendingMusicPrompt = nil
         let provider = MusicSettings.defaultProvider
 
-        if let zone = SonosController.shared.matchZone(from: cleaned) {
-            state = .thinking
-            Task {
+        state = .thinking
+        Task {
+            await SonosController.shared.refreshZones()
+
+            if let zone = SonosController.shared.matchZone(from: cleaned) {
                 let result = await SonosController.shared.execute(action: action, zone: zone, value: value)
                 self.activeCard = GeminiHUDCard(
                     title: "\(provider) // \(zone.displayName)",
@@ -162,24 +165,24 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
                     sources: []
                 )
                 self.speak(result)
+                return
             }
-            return
-        }
 
-        let available = SonosController.shared.zones.map(\.displayName).joined(separator: ", ")
-        activeCard = GeminiHUDCard(
-            title: "Speaker Not Found",
-            subtitle: "Try one of your Sonos zones",
-            spokenSummary: "I couldn't find a speaker called \(cleaned), sir. Available speakers are \(available).",
-            sections: [
-                GeminiHUDSection(
-                    heading: "Available Sonos Speakers",
-                    items: SonosController.shared.zones.map(\.displayName)
-                )
-            ],
-            sources: []
-        )
-        speak("I couldn't find a speaker called \(cleaned), sir. Available speakers are \(available).")
+            let available = SonosController.shared.zones.map(\.displayName).joined(separator: ", ")
+            self.activeCard = GeminiHUDCard(
+                title: "Speaker Not Found",
+                subtitle: "Try one of your Sonos zones",
+                spokenSummary: "I couldn't find a speaker called \(cleaned), sir. Available speakers are \(available).",
+                sections: [
+                    GeminiHUDSection(
+                        heading: "Available Sonos Speakers",
+                        items: SonosController.shared.zones.map(\.displayName)
+                    )
+                ],
+                sources: []
+            )
+            self.speak("I couldn't find a speaker called \(cleaned), sir. Available speakers are \(available).")
+        }
     }
 
     private func armFollowup(turns: Int, seconds: TimeInterval) {
