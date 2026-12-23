@@ -74,23 +74,137 @@ final class SonosController {
         return []
     }
 
-    /// Replaces the current speaker stream/queue with the chosen favorite playlist and starts playing.
+    /// Plays a Sonos Favorite (such as a Spotify playlist) by trying direct transport first
+    /// and falling back to queuing it onto the speaker's queue (`x-rincon-queue:<uuid>#0`).
     func playFavorite(_ favorite: SonosFavorite, on zone: SonosZone) async -> String {
-        do {
-            let escapedURI = escapeXML(favorite.uri)
-            let escapedMeta = escapeXML(favorite.metaData)
+        let coordinatorIP = (try? await coordinatorIP(forZoneIP: zone.ip)) ?? zone.ip
+        let escapedURI = escapeXML(favorite.uri)
+        let escapedMeta = escapeXML(favorite.metaData)
 
+        do {
             let setBody = """
             <InstanceID>0</InstanceID>
             <CurrentURI>\(escapedURI)</CurrentURI>
             <CurrentURIMetaData>\(escapedMeta)</CurrentURIMetaData>
             """
-            try await sendAVTransport(ip: zone.ip, action: "SetAVTransportURI", bodyXML: setBody)
-            try await sendAVTransport(ip: zone.ip, action: "Play", bodyXML: "<InstanceID>0</InstanceID><Speed>1</Speed>")
+            try await sendAVTransport(ip: coordinatorIP, action: "SetAVTransportURI", bodyXML: setBody)
+            try await sendAVTransport(ip: coordinatorIP, action: "Play", bodyXML: "<InstanceID>0</InstanceID><Speed>1</Speed>")
             return "Playing \(favorite.title) on \(zone.displayName), sir."
         } catch {
-            return "I couldn't start \(favorite.title) on \(zone.displayName): \(error.localizedDescription)"
+            do {
+                _ = try? await postSOAP(
+                    ip: coordinatorIP,
+                    path: "/MediaRenderer/AVTransport/Control",
+                    service: "urn:schemas-upnp-org:service:AVTransport:1",
+                    action: "RemoveAllTracksFromQueue",
+                    bodyXML: "<InstanceID>0</InstanceID>"
+                )
+
+                let addBody = """
+                <InstanceID>0</InstanceID>
+                <EnqueuedURI>\(escapedURI)</EnqueuedURI>
+                <EnqueuedURIMetaData>\(escapedMeta)</EnqueuedURIMetaData>
+                <DesiredFirstTrackNumberEnqueued>0</DesiredFirstTrackNumberEnqueued>
+                <EnqueueAsNext>1</EnqueueAsNext>
+                """
+                let addResponse = try await postSOAP(
+                    ip: coordinatorIP,
+                    path: "/MediaRenderer/AVTransport/Control",
+                    service: "urn:schemas-upnp-org:service:AVTransport:1",
+                    action: "AddURIToQueue",
+                    bodyXML: addBody
+                )
+
+                let trackNumber = tagValue("FirstTrackNumberEnqueued", in: addResponse) ?? "1"
+                let uuid = try await localUUID(from: coordinatorIP)
+                let queueURI = escapeXML("x-rincon-queue:\(uuid)#0")
+
+                let queueTransportBody = """
+                <InstanceID>0</InstanceID>
+                <CurrentURI>\(queueURI)</CurrentURI>
+                <CurrentURIMetaData></CurrentURIMetaData>
+                """
+                try await sendAVTransport(ip: coordinatorIP, action: "SetAVTransportURI", bodyXML: queueTransportBody)
+
+                if let idx = Int(trackNumber), idx > 0 {
+                    let seekBody = """
+                    <InstanceID>0</InstanceID>
+                    <Unit>TRACK_NR</Unit>
+                    <Target>\(idx)</Target>
+                    """
+                    _ = try? await postSOAP(
+                        ip: coordinatorIP,
+                        path: "/MediaRenderer/AVTransport/Control",
+                        service: "urn:schemas-upnp-org:service:AVTransport:1",
+                        action: "Seek",
+                        bodyXML: seekBody
+                    )
+                }
+
+                try await sendAVTransport(ip: coordinatorIP, action: "Play", bodyXML: "<InstanceID>0</InstanceID><Speed>1</Speed>")
+                return "Playing \(favorite.title) on \(zone.displayName), sir."
+            } catch let queueError {
+                return "I couldn't start \(favorite.title) on \(zone.displayName): \(queueError.localizedDescription)"
+            }
         }
+    }
+
+    private func localUUID(from ip: String) async throws -> String {
+        guard let url = URL(string: "http://\(ip):1400/xml/device_description.xml") else {
+            throw URLError(.badURL)
+        }
+        let (data, response) = try await URLSession.shared.data(for: URLRequest(url: url))
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              let xml = String(data: data, encoding: .utf8) else {
+            throw URLError(.badServerResponse)
+        }
+        if let start = xml.range(of: "uuid:"), let end = xml.range(of: "</UDN>") {
+            return String(xml[start.upperBound..<end.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        throw URLError(.cannotParseResponse)
+    }
+
+    private func coordinatorIP(forZoneIP targetIP: String) async throws -> String {
+        let service = "urn:schemas-upnp-org:service:ZoneGroupTopology:1"
+        let responseXML = try await postSOAP(
+            ip: targetIP,
+            path: "/ZoneGroupTopology/Control",
+            service: service,
+            action: "GetZoneGroupState",
+            bodyXML: ""
+        )
+        guard let start = responseXML.range(of: "<ZoneGroupState>"),
+              let end = responseXML.range(of: "</ZoneGroupState>") else {
+            return targetIP
+        }
+        let stateXML = unescapeXML(String(responseXML[start.upperBound..<end.lowerBound]))
+
+        let groupPattern = #"<ZoneGroup\b[^>]*>.*?</ZoneGroup>"#
+        guard let regex = try? NSRegularExpression(pattern: groupPattern, options: [.dotMatchesLineSeparators]) else {
+            return targetIP
+        }
+        let matches = regex.matches(in: stateXML, range: NSRange(stateXML.startIndex..., in: stateXML))
+
+        for match in matches {
+            guard let range = Range(match.range, in: stateXML) else { continue }
+            let groupXML = String(stateXML[range])
+            guard groupXML.contains(targetIP),
+                  let coordUUID = attribute("Coordinator", in: groupXML) else {
+                continue
+            }
+            let memberPattern = #"<ZoneGroupMember\b[^>]*>"#
+            guard let mRegex = try? NSRegularExpression(pattern: memberPattern) else { continue }
+            for mMatch in mRegex.matches(in: groupXML, range: NSRange(groupXML.startIndex..., in: groupXML)) {
+                guard let mRange = Range(mMatch.range, in: groupXML) else { continue }
+                let tag = String(groupXML[mRange])
+                if attribute("UUID", in: tag) == coordUUID,
+                   let loc = attribute("Location", in: tag),
+                   let host = URL(string: loc)?.host {
+                    return host
+                }
+            }
+        }
+        return targetIP
     }
 
     private func parseFavorites(from responseXML: String) -> [SonosFavorite] {
