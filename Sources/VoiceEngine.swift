@@ -1,4 +1,4 @@
-﻿import Foundation
+import Foundation
 import AVFoundation
 import Speech
 import Combine
@@ -320,20 +320,19 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         guard !Task.isCancelled, requestID == speechRequestID else { return }
         let referenceID = FishAudioSettings.referenceID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !referenceID.isEmpty else {
-            finishFishAudioFailure(text, reason: "no reference ID is configured", requestID: requestID)
+            speakWithSystemVoice(text)
             return
         }
 
         guard let url = URL(string: "https://api.fish.audio/v1/tts") else {
-            finishFishAudioFailure(text, reason: "the service URL is invalid", requestID: requestID)
+            speakWithSystemVoice(text)
             return
         }
 
-        let configuredModel = FishAudioSettings.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let freeModel = "s3-pro-free"
         let payload: [String: Any] = [
             "text": text,
             "reference_id": referenceID,
-            "model": configuredModel.isEmpty ? "s3-pro" : configuredModel,
             "format": "mp3"
         ]
         var request = URLRequest(url: url)
@@ -341,16 +340,21 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         request.timeoutInterval = 30
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(freeModel, forHTTPHeaderField: "model")
 
         do {
             request.httpBody = try JSONSerialization.data(withJSONObject: payload)
             let (data, response) = try await URLSession.shared.data(for: request)
             guard !Task.isCancelled, requestID == speechRequestID else { return }
             guard let httpResponse = response as? HTTPURLResponse else {
-                finishFishAudioFailure(text, reason: "the service returned an invalid response", requestID: requestID)
+                speakWithSystemVoice(text)
                 return
             }
             guard (200..<300).contains(httpResponse.statusCode) else {
+                if httpResponse.statusCode == 402 {
+                    speakWithSystemVoice(text)
+                    return
+                }
                 finishFishAudioFailure(text, reason: "the service returned HTTP \(httpResponse.statusCode)", requestID: requestID)
                 return
             }
@@ -358,13 +362,13 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
             let player = try AVAudioPlayer(data: data)
             player.delegate = self
             guard player.prepareToPlay(), player.play() else {
-                finishFishAudioFailure(text, reason: "the generated audio could not be played", requestID: requestID)
+                speakWithSystemVoice(text)
                 return
             }
             audioPlayer = player
         } catch {
             guard !Task.isCancelled, requestID == speechRequestID else { return }
-            finishFishAudioFailure(text, reason: error.localizedDescription, requestID: requestID)
+            speakWithSystemVoice(text)
         }
     }
 
