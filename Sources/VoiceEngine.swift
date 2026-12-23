@@ -22,6 +22,34 @@ enum FishAudioSettings {
     }
 }
 
+enum MusicSettings {
+    private static let defaults = UserDefaults.standard
+
+    static var defaultProvider: String {
+        get {
+            let val = defaults.string(forKey: "default_music_provider") ?? "Spotify"
+            return val.isEmpty ? "Spotify" : val
+        }
+        set { defaults.set(newValue, forKey: "default_music_provider") }
+    }
+
+    static var knownSpeakers: [String] {
+        get {
+            let raw = defaults.string(forKey: "known_speakers") ?? "Living Room, Kitchen, Bedroom, Studio"
+            return raw
+                .split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        }
+        set { defaults.set(newValue.joined(separator: ", "), forKey: "known_speakers") }
+    }
+
+    static var rawSpeakersText: String {
+        get { defaults.string(forKey: "known_speakers") ?? "Living Room, Kitchen, Bedroom, Studio" }
+        set { defaults.set(newValue, forKey: "known_speakers") }
+    }
+}
+
 enum JarvisState: String {
     case standby = "STANDBY"
     case listening = "LISTENING"
@@ -36,6 +64,7 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     @Published var lastReply: String = "Systems online, sir."
     @Published var audioLevel: CGFloat = 0.0
     @Published var activeCard: GeminiHUDCard? = nil
+    @Published var pendingMusicPrompt: String? = nil
 
     private let audioEngine = AVAudioEngine()
     private let speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
@@ -102,6 +131,32 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         guard state != .thinking else { return }
         armFollowup(turns: 6, seconds: 14)
         speak("At your service, sir.")
+    }
+
+    func selectSpeaker(_ speaker: String) {
+        let cleaned = speaker.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+        let query = pendingMusicPrompt ?? "music"
+        pendingMusicPrompt = nil
+        let provider = MusicSettings.defaultProvider
+
+        activeCard = GeminiHUDCard(
+            title: "\(provider) Playback",
+            subtitle: "Target Speaker: \(cleaned)",
+            spokenSummary: "Playing \(query) on \(provider) via the \(cleaned) speaker, sir.",
+            sections: [
+                GeminiHUDSection(
+                    heading: "Playback Queue",
+                    items: [
+                        "Source: \(provider)",
+                        "Speaker: \(cleaned)",
+                        "Request: \(query)"
+                    ]
+                )
+            ],
+            sources: []
+        )
+        speak("Playing \(query) on \(provider) via the \(cleaned) speaker, sir.")
     }
 
     private func armFollowup(turns: Int, seconds: TimeInterval) {
@@ -211,7 +266,7 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         let low = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
         guard !low.isEmpty else { return }
 
-        let inFollowup = followupTurnsRemaining > 0 && Date() <= followupExpires
+        let inFollowup = (followupTurnsRemaining > 0 && Date() <= followupExpires) || pendingMusicPrompt != nil
         let wakeWords = ["hey jarvis", "jarvis", "hi jarvis"]
         let detectedWake = wakeWords.first { low.contains($0) }
 
@@ -257,14 +312,51 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         let lowerCmd = command.lowercased()
         if ["close card", "clear screen", "hide card", "dismiss"].contains(lowerCmd) {
             activeCard = nil
+            pendingMusicPrompt = nil
             speak("Cleared the display, sir.")
             return
         }
 
         if ["never mind", "stop listening", "go to sleep"].contains(lowerCmd) {
             followupTurnsRemaining = 0
+            pendingMusicPrompt = nil
             speak("Standing by, sir.")
             return
+        }
+
+        if pendingMusicPrompt != nil {
+            let speakerName = extractSpeaker(from: command) ?? command
+            armFollowup(turns: 4, seconds: 12)
+            selectSpeaker(speakerName)
+            return
+        }
+
+        if isMusicPlayRequest(lowerCmd) {
+            if let speakerName = extractSpeaker(from: command) {
+                pendingMusicPrompt = command
+                armFollowup(turns: 4, seconds: 12)
+                selectSpeaker(speakerName)
+                return
+            } else {
+                pendingMusicPrompt = command
+                armFollowup(turns: 5, seconds: 15)
+                let speakers = MusicSettings.knownSpeakers
+                let speakerHint = speakers.isEmpty ? "" : " (\(speakers.joined(separator: ", ")))"
+                activeCard = GeminiHUDCard(
+                    title: "\(MusicSettings.defaultProvider) Ready",
+                    subtitle: "Select a speaker",
+                    spokenSummary: "Using \(MusicSettings.defaultProvider), sir—which speaker should I play on?",
+                    sections: [
+                        GeminiHUDSection(
+                            heading: "Available Speakers",
+                            items: speakers.isEmpty ? ["Say a speaker name"] : speakers
+                        )
+                    ],
+                    sources: []
+                )
+                speak("Using \(MusicSettings.defaultProvider), sir—which speaker should I play on?\(speakerHint)")
+                return
+            }
         }
 
         state = .thinking
@@ -277,6 +369,39 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
             self.activeCard = result.card
             self.speak(result.spokenReply)
         }
+    }
+
+    private func isMusicPlayRequest(_ lower: String) -> Bool {
+        let triggers = [
+            "play some music",
+            "play music",
+            "put on some music",
+            "put on music",
+            "play a song",
+            "play songs",
+            "play spotify",
+            "start music"
+        ]
+        return triggers.contains { lower.contains($0) } || (lower.hasPrefix("play ") && !lower.contains("recipe") && !lower.contains("how to"))
+    }
+
+    private func extractSpeaker(from command: String) -> String? {
+        let lower = command.lowercased()
+        for speaker in MusicSettings.knownSpeakers {
+            if lower.contains(speaker.lowercased()) {
+                return speaker
+            }
+        }
+        if let range = lower.range(of: " on ") {
+            let candidate = command[range.upperBound...]
+                .replacingOccurrences(of: "speaker", with: "", options: .caseInsensitive)
+                .replacingOccurrences(of: "the ", with: "", options: .caseInsensitive)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !candidate.isEmpty {
+                return candidate
+            }
+        }
+        return nil
     }
 
     func speak(_ text: String) {
