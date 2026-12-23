@@ -35,6 +35,7 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     @Published var lastHeard: String = ""
     @Published var lastReply: String = "Systems online, sir."
     @Published var audioLevel: CGFloat = 0.0
+    @Published var activeCard: GeminiHUDCard? = nil
 
     private let audioEngine = AVAudioEngine()
     private let speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
@@ -59,6 +60,10 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         super.init()
         UserDefaults.standard.set("s3-pro-free", forKey: "fish_audio_model")
         synthesizer.delegate = self
+    }
+
+    func clearCard() {
+        activeCard = nil
     }
 
     func startSystem() {
@@ -249,7 +254,14 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
             return
         }
 
-        if ["never mind", "stop listening", "go to sleep"].contains(command.lowercased()) {
+        let lowerCmd = command.lowercased()
+        if ["close card", "clear screen", "hide card", "dismiss"].contains(lowerCmd) {
+            activeCard = nil
+            speak("Cleared the display, sir.")
+            return
+        }
+
+        if ["never mind", "stop listening", "go to sleep"].contains(lowerCmd) {
             followupTurnsRemaining = 0
             speak("Standing by, sir.")
             return
@@ -261,8 +273,9 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         armFollowup(turns: max(followupTurnsRemaining, 5), seconds: 14)
 
         Task {
-            let reply = await JarvisBrain.shared.processCommand(command)
-            self.speak(reply)
+            let result = await GeminiClient.shared.askDetailed(command)
+            self.activeCard = result.card
+            self.speak(result.spokenReply)
         }
     }
 
