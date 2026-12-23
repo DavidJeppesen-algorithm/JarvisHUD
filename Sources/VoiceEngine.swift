@@ -35,7 +35,7 @@ enum MusicSettings {
 
     static var knownSpeakers: [String] {
         get {
-            let raw = defaults.string(forKey: "known_speakers") ?? "Living Room, Kitchen, Bedroom, Studio"
+            let raw = defaults.string(forKey: "known_speakers") ?? "Køkken, Badeværelse, Gæstetoilet"
             return raw
                 .split(separator: ",")
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -45,7 +45,7 @@ enum MusicSettings {
     }
 
     static var rawSpeakersText: String {
-        get { defaults.string(forKey: "known_speakers") ?? "Living Room, Kitchen, Bedroom, Studio" }
+        get { defaults.string(forKey: "known_speakers") ?? "Køkken, Badeværelse, Gæstetoilet" }
         set { defaults.set(newValue, forKey: "known_speakers") }
     }
 }
@@ -133,30 +133,53 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         speak("At your service, sir.")
     }
 
-    func selectSpeaker(_ speaker: String) {
+    func selectSpeaker(_ speaker: String, action: String = "play", value: Int? = nil) {
         let cleaned = speaker.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { return }
         let query = pendingMusicPrompt ?? "music"
         pendingMusicPrompt = nil
         let provider = MusicSettings.defaultProvider
 
+        if let zone = SonosController.shared.matchZone(from: cleaned) {
+            state = .thinking
+            Task {
+                let result = await SonosController.shared.execute(action: action, zone: zone, value: value)
+                self.activeCard = GeminiHUDCard(
+                    title: "\(provider) // \(zone.displayName)",
+                    subtitle: "Action: \(action.uppercased())",
+                    spokenSummary: result,
+                    sections: [
+                        GeminiHUDSection(
+                            heading: "Sonos Status",
+                            items: [
+                                "Speaker: \(zone.displayName) (\(zone.ip))",
+                                "Action: \(action)",
+                                "Request: \(query)",
+                                "Result: \(result)"
+                            ]
+                        )
+                    ],
+                    sources: []
+                )
+                self.speak(result)
+            }
+            return
+        }
+
+        let available = SonosController.shared.zones.map(\.displayName).joined(separator: ", ")
         activeCard = GeminiHUDCard(
-            title: "\(provider) Playback",
-            subtitle: "Target Speaker: \(cleaned)",
-            spokenSummary: "Playing \(query) on \(provider) via the \(cleaned) speaker, sir.",
+            title: "Speaker Not Found",
+            subtitle: "Try one of your Sonos zones",
+            spokenSummary: "I couldn't find a speaker called \(cleaned), sir. Available speakers are \(available).",
             sections: [
                 GeminiHUDSection(
-                    heading: "Playback Queue",
-                    items: [
-                        "Source: \(provider)",
-                        "Speaker: \(cleaned)",
-                        "Request: \(query)"
-                    ]
+                    heading: "Available Sonos Speakers",
+                    items: SonosController.shared.zones.map(\.displayName)
                 )
             ],
             sources: []
         )
-        speak("Playing \(query) on \(provider) via the \(cleaned) speaker, sir.")
+        speak("I couldn't find a speaker called \(cleaned), sir. Available speakers are \(available).")
     }
 
     private func armFollowup(turns: Int, seconds: TimeInterval) {
@@ -327,34 +350,33 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         if pendingMusicPrompt != nil {
             let speakerName = extractSpeaker(from: command) ?? command
             armFollowup(turns: 4, seconds: 12)
-            selectSpeaker(speakerName)
+            selectSpeaker(speakerName, action: "play")
             return
         }
 
-        if isMusicPlayRequest(lowerCmd) {
-            if let speakerName = extractSpeaker(from: command) {
+        if let action = detectSonosAction(lowerCmd) {
+            if let zone = SonosController.shared.matchZone(from: command) {
                 pendingMusicPrompt = command
                 armFollowup(turns: 4, seconds: 12)
-                selectSpeaker(speakerName)
+                selectSpeaker(zone.displayName, action: action)
                 return
-            } else {
+            } else if action == "play" {
                 pendingMusicPrompt = command
                 armFollowup(turns: 5, seconds: 15)
-                let speakers = MusicSettings.knownSpeakers
-                let speakerHint = speakers.isEmpty ? "" : " (\(speakers.joined(separator: ", ")))"
+                let speakers = SonosController.shared.zones.map(\.displayName)
                 activeCard = GeminiHUDCard(
                     title: "\(MusicSettings.defaultProvider) Ready",
-                    subtitle: "Select a speaker",
-                    spokenSummary: "Using \(MusicSettings.defaultProvider), sir—which speaker should I play on?",
+                    subtitle: "Select a Sonos speaker",
+                    spokenSummary: "Which speaker should I play on, sir?",
                     sections: [
                         GeminiHUDSection(
                             heading: "Available Speakers",
-                            items: speakers.isEmpty ? ["Say a speaker name"] : speakers
+                            items: speakers
                         )
                     ],
                     sources: []
                 )
-                speak("Using \(MusicSettings.defaultProvider), sir—which speaker should I play on?\(speakerHint)")
+                speak("Which speaker should I play on, sir? (\(speakers.joined(separator: ", ")))")
                 return
             }
         }
@@ -371,8 +393,17 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         }
     }
 
-    private func isMusicPlayRequest(_ lower: String) -> Bool {
-        let triggers = [
+    private func detectSonosAction(_ lower: String) -> String? {
+        if lower.contains("pause") { return "pause" }
+        if lower.contains("stop music") || lower.contains("stop playback") { return "stop" }
+        if lower.contains("next song") || lower.contains("next track") || lower.contains("skip") { return "next" }
+        if lower.contains("previous song") || lower.contains("previous track") { return "previous" }
+        if lower.contains("unmute") { return "unmute" }
+        if lower.contains("mute") { return "mute" }
+        if lower.contains("volume up") || lower.contains("turn it up") { return "volume_up" }
+        if lower.contains("volume down") || lower.contains("turn it down") { return "volume_down" }
+
+        let playTriggers = [
             "play some music",
             "play music",
             "put on some music",
@@ -380,18 +411,22 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
             "play a song",
             "play songs",
             "play spotify",
-            "start music"
+            "start music",
+            "resume music",
+            "resume"
         ]
-        return triggers.contains { lower.contains($0) } || (lower.hasPrefix("play ") && !lower.contains("recipe") && !lower.contains("how to"))
+        if playTriggers.contains(where: { lower.contains($0) }) ||
+            (lower.hasPrefix("play ") && !lower.contains("recipe") && !lower.contains("how to")) {
+            return "play"
+        }
+        return nil
     }
 
     private func extractSpeaker(from command: String) -> String? {
-        let lower = command.lowercased()
-        for speaker in MusicSettings.knownSpeakers {
-            if lower.contains(speaker.lowercased()) {
-                return speaker
-            }
+        if let zone = SonosController.shared.matchZone(from: command) {
+            return zone.displayName
         }
+        let lower = command.lowercased()
         if let range = lower.range(of: " on ") {
             let candidate = command[range.upperBound...]
                 .replacingOccurrences(of: "speaker", with: "", options: .caseInsensitive)
