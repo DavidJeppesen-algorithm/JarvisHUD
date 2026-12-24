@@ -85,10 +85,10 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     private var tapInstalled = false
     private var currentSpeechText = ""
 
-    private lazy var fastTTSSession: URLSession = {
+    private lazy var ttsSession: URLSession = {
         let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 1.8
-        config.timeoutIntervalForResource = 2.2
+        config.timeoutIntervalForRequest = 3.5
+        config.timeoutIntervalForResource = 5.0
         config.waitsForConnectivity = false
         return URLSession(configuration: config)
     }()
@@ -472,7 +472,7 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         if ["close card", "clear screen", "hide card", "dismiss"].contains(lowerCmd) {
             activeCard = nil
             pendingMusicPrompt = nil
-            speak("Cleared, sir.")
+            speak("Cleared the display, sir.")
             return
         }
 
@@ -503,7 +503,7 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
                 activeCard = GeminiHUDCard(
                     title: "\(MusicSettings.defaultProvider) Ready",
                     subtitle: "Select a Sonos speaker",
-                    spokenSummary: "Which speaker, sir?",
+                    spokenSummary: "Which speaker should I play on, sir?",
                     sections: [
                         GeminiHUDSection(
                             heading: "Available Speakers",
@@ -512,7 +512,7 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
                     ],
                     sources: []
                 )
-                speak("Which speaker, sir?")
+                speak("Which speaker should I play on, sir?")
                 return
             }
         }
@@ -606,12 +606,6 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
             return
         }
 
-        // Instant zero-network voice for short acknowledgements and status replies
-        if text.count <= 38 {
-            speakWithSystemVoice(text)
-            return
-        }
-
         let apiKey = FishAudioSettings.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !apiKey.isEmpty else {
             speakWithSystemVoice(text)
@@ -629,7 +623,7 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         utterance.voice = AVSpeechSynthesisVoice(language: "en-GB")
             ?? AVSpeechSynthesisVoice(language: "en-US")
             ?? AVSpeechSynthesisVoice.speechVoices().first
-        utterance.rate = 0.56
+        utterance.rate = 0.51
         utterance.volume = 1.0
         systemUtterance = utterance
         synthesizer.speak(utterance)
@@ -656,14 +650,14 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         ]
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
-        request.timeoutInterval = 1.8
+        request.timeoutInterval = 3.5
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(freeModel, forHTTPHeaderField: "model")
 
         do {
             request.httpBody = try JSONSerialization.data(withJSONObject: payload)
-            let (data, response) = try await fastTTSSession.data(for: request)
+            let (data, response) = try await ttsSession.data(for: request)
             guard !Task.isCancelled, requestID == speechRequestID else { return }
             guard let httpResponse = response as? HTTPURLResponse,
                   (200..<300).contains(httpResponse.statusCode),
