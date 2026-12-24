@@ -313,7 +313,7 @@ final class HueController {
         guard let scene = scenesDecoded.data.first(where: {
             $0.metadata.name.localizedCaseInsensitiveContains(name)
         }) else {
-            return "I couldn't find the Hue scene \u201C\(name)\u201D, sir."
+            return "I couldn't find the Hue scene \u{201C}\(name)\u{201D}, sir."
         }
         let payload: [String: Any] = [
             "recall": ["action": "active"]
