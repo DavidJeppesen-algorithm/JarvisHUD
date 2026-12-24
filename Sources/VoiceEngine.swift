@@ -67,6 +67,9 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     @Published var pendingMusicPrompt: String? = nil
     @Published var sonosFavorites: [SonosFavorite] = []
     @Published var selectedSpeakerIP: String = "10.0.0.19"
+    @Published var hueRooms: [HueRoom] = []
+    @Published var selectedHueRoomID: String? = nil
+    @Published var hueStatusMessage: String = ""
 
     private let audioEngine = AVAudioEngine()
     private let speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
@@ -123,6 +126,7 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
                         }
                         self.lastReply = "Systems online, sir."
                         Task { await SonosController.shared.refreshZones() }
+                        self.loadHueRooms()
                         self.restartRecognitionSession()
                     }
                 }
@@ -134,6 +138,66 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         guard state != .thinking else { return }
         armFollowup(turns: 6, seconds: 14)
         speak("At your service, sir.")
+    }
+
+    func loadHueRooms() {
+        guard HueSettings.isConfigured else {
+            hueStatusMessage = "Configure Hue Bridge IP & App Key in Settings."
+            return
+        }
+        Task {
+            do {
+                let rooms = try await HueController.shared.fetchRooms()
+                self.hueRooms = rooms
+                if self.selectedHueRoomID == nil || !rooms.contains(where: { $0.id == self.selectedHueRoomID }) {
+                    self.selectedHueRoomID = rooms.first?.id
+                }
+                self.hueStatusMessage = rooms.isEmpty ? "No Hue rooms found." : "Connected (\(rooms.count) rooms)"
+            } catch {
+                self.hueStatusMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private var currentHueRoom: HueRoom? {
+        guard let id = selectedHueRoomID else { return hueRooms.first }
+        return hueRooms.first(where: { $0.id == id }) ?? hueRooms.first
+    }
+
+    func setHuePower(on: Bool) {
+        guard let room = currentHueRoom else {
+            hueStatusMessage = "Select a Hue room first."
+            return
+        }
+        Task {
+            do {
+                let updated = try await HueController.shared.setPower(room: room, on: on)
+                if let idx = self.hueRooms.firstIndex(where: { $0.id == updated.id }) {
+                    self.hueRooms[idx] = updated
+                }
+                self.hueStatusMessage = "\(updated.name): \(on ? "ON" : "OFF")"
+            } catch {
+                self.hueStatusMessage = "Hue error: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    func adjustHueBrightness(delta: Double) {
+        guard let room = currentHueRoom else {
+            hueStatusMessage = "Select a Hue room first."
+            return
+        }
+        Task {
+            do {
+                let updated = try await HueController.shared.adjustBrightness(room: room, delta: delta)
+                if let idx = self.hueRooms.firstIndex(where: { $0.id == updated.id }) {
+                    self.hueRooms[idx] = updated
+                }
+                self.hueStatusMessage = "\(updated.name): \(Int(round(updated.brightness)))%"
+            } catch {
+                self.hueStatusMessage = "Hue error: \(error.localizedDescription)"
+            }
+        }
     }
 
     func selectSpeaker(_ speaker: String, action: String = "play", value: Int? = nil) {
