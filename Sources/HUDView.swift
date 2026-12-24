@@ -4,9 +4,12 @@ struct HUDView: View {
     @ObservedObject var voiceEngine: VoiceEngine
     @State private var showSettings = false
     @State private var showPlaylistSidebar = false
+    @State private var showHuePanel = false
     @State private var geminiKeyInput = ""
     @State private var fishKeyInput = ""
     @State private var fishRefInput = ""
+    @State private var hueBridgeIPInput = ""
+    @State private var hueAppKeyInput = ""
     @State private var musicProviderInput = "Spotify"
     @State private var speakersInput = "Kitchen, Badeværelse, Gæstetoilet"
 
@@ -26,7 +29,10 @@ struct HUDView: View {
             VStack(spacing: 16) {
                 hudHeader
 
-                if let card = voiceEngine.activeCard {
+                if showHuePanel {
+                    hueRoomControlPanel
+                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                } else if let card = voiceEngine.activeCard {
                     hudCardOverlay(card)
                         .transition(.opacity.combined(with: .scale(scale: 0.96)))
                 } else {
@@ -39,6 +45,7 @@ struct HUDView: View {
                 hudFooter
             }
             .padding(22)
+            .animation(.easeOut(duration: 0.22), value: showHuePanel)
             .animation(.easeOut(duration: 0.22), value: voiceEngine.activeCard != nil)
 
             if showPlaylistSidebar {
@@ -73,7 +80,7 @@ struct HUDView: View {
     }
 
     private var hudHeader: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             Button(action: {
                 voiceEngine.loadPlaylists()
                 withAnimation(.easeInOut(duration: 0.24)) {
@@ -82,15 +89,39 @@ struct HUDView: View {
             }) {
                 HStack(spacing: 6) {
                     Image(systemName: "music.note.list")
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.system(size: 13, weight: .semibold))
                     Text("PLAYLISTS")
                         .font(.system(.caption, design: .monospaced).weight(.bold))
-                        .tracking(1.2)
+                        .tracking(1.1)
                 }
                 .foregroundColor(.cyan)
-                .padding(.horizontal, 12)
+                .padding(.horizontal, 11)
                 .padding(.vertical, 7)
                 .background(Color.black.opacity(0.45))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(Color.cyan.opacity(0.45), lineWidth: 1)
+                )
+                .cornerRadius(6)
+            }
+
+            Button(action: {
+                voiceEngine.loadHueRooms()
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    showHuePanel.toggle()
+                }
+            }) {
+                HStack(spacing: 6) {
+                    Image(systemName: "lightbulb.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text("HUE")
+                        .font(.system(.caption, design: .monospaced).weight(.bold))
+                        .tracking(1.1)
+                }
+                .foregroundColor(showHuePanel ? .black : .cyan)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 7)
+                .background(showHuePanel ? Color.cyan : Color.black.opacity(0.45))
                 .overlay(
                     RoundedRectangle(cornerRadius: 6)
                         .stroke(Color.cyan.opacity(0.45), lineWidth: 1)
@@ -143,6 +174,185 @@ struct HUDView: View {
                     .clipShape(Circle())
             }
         }
+    }
+
+    private var hueRoomControlPanel: some View {
+        let activeRoom = voiceEngine.hueRooms.first(where: { $0.id == voiceEngine.selectedHueRoomID })
+            ?? voiceEngine.hueRooms.first
+
+        return VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("PHILIPS HUE // ROOMS")
+                        .font(.system(.title3, design: .monospaced).weight(.bold))
+                        .foregroundColor(.cyan)
+                    Text(voiceEngine.hueStatusMessage.isEmpty ? "Choose a room and adjust lights" : voiceEngine.hueStatusMessage)
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundColor(.white.opacity(0.7))
+                }
+
+                Spacer()
+
+                Button(action: { voiceEngine.loadHueRooms() }) {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(.cyan)
+                        .padding(8)
+                }
+
+                Button(action: {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        showHuePanel = false
+                    }
+                }) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "xmark")
+                        Text("DONE")
+                    }
+                    .font(.system(.caption, design: .monospaced).weight(.bold))
+                    .foregroundColor(.cyan)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(Color.cyan.opacity(0.12))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6)
+                            .stroke(Color.cyan.opacity(0.45), lineWidth: 1)
+                    )
+                    .cornerRadius(6)
+                }
+            }
+
+            Rectangle()
+                .fill(Color.cyan.opacity(0.3))
+                .frame(height: 1)
+
+            // Room chooser
+            VStack(alignment: .leading, spacing: 8) {
+                Text("SELECT ROOM")
+                    .font(.system(.caption, design: .monospaced).weight(.bold))
+                    .foregroundColor(.cyan)
+
+                if voiceEngine.hueRooms.isEmpty {
+                    Text("No rooms loaded yet. Add your Hue Bridge IP & App Key in Settings, then tap refresh.")
+                        .font(.system(.body, design: .rounded))
+                        .foregroundColor(.white.opacity(0.75))
+                        .padding(.vertical, 6)
+                } else {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 10) {
+                            ForEach(voiceEngine.hueRooms) { room in
+                                let selected = activeRoom?.id == room.id
+                                Button(action: {
+                                    voiceEngine.selectedHueRoomID = room.id
+                                }) {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(room.name)
+                                            .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                                        Text(room.isOn ? "ON • \(Int(round(room.brightness)))%" : "OFF")
+                                            .font(.system(.caption2, design: .monospaced))
+                                    }
+                                    .foregroundColor(selected ? .black : .white)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 10)
+                                    .background(selected ? Color.cyan : Color.white.opacity(0.06))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10)
+                                            .stroke(Color.cyan.opacity(selected ? 0.9 : 0.25), lineWidth: 1)
+                                    )
+                                    .cornerRadius(10)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            // Power & Brightness controls
+            VStack(spacing: 12) {
+                HStack(spacing: 14) {
+                    Button(action: { voiceEngine.setHuePower(on: true) }) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "power")
+                            Text("TURN LIGHTS ON")
+                        }
+                        .font(.system(.subheadline, design: .monospaced).weight(.bold))
+                        .foregroundColor(.black)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 16)
+                        .background(Color.cyan)
+                        .cornerRadius(10)
+                    }
+                    .buttonStyle(.plain)
+
+                    Button(action: { voiceEngine.setHuePower(on: false) }) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "power")
+                            Text("TURN LIGHTS OFF")
+                        }
+                        .font(.system(.subheadline, design: .monospaced).weight(.bold))
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 16)
+                        .background(Color.white.opacity(0.10))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .stroke(Color.cyan.opacity(0.35), lineWidth: 1)
+                        )
+                        .cornerRadius(10)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                HStack(spacing: 14) {
+                    Button(action: { voiceEngine.adjustHueBrightness(delta: -15) }) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "sun.min.fill")
+                            Text("LOWER BRIGHTNESS")
+                        }
+                        .font(.system(.subheadline, design: .monospaced).weight(.bold))
+                        .foregroundColor(.cyan)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 16)
+                        .background(Color.cyan.opacity(0.12))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .stroke(Color.cyan.opacity(0.45), lineWidth: 1)
+                        )
+                        .cornerRadius(10)
+                    }
+                    .buttonStyle(.plain)
+
+                    Button(action: { voiceEngine.adjustHueBrightness(delta: 15) }) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "sun.max.fill")
+                            Text("HIGHER BRIGHTNESS")
+                        }
+                        .font(.system(.subheadline, design: .monospaced).weight(.bold))
+                        .foregroundColor(.cyan)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 16)
+                        .background(Color.cyan.opacity(0.12))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .stroke(Color.cyan.opacity(0.45), lineWidth: 1)
+                        )
+                        .cornerRadius(10)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.black.opacity(0.55))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14)
+                .stroke(Color.cyan.opacity(0.45), lineWidth: 1.2)
+        )
+        .cornerRadius(14)
     }
 
     private var playlistSidebar: some View {
@@ -403,6 +613,10 @@ struct HUDView: View {
                     SecureField("Fish Audio API Key", text: $fishKeyInput)
                     TextField("Reference Voice ID", text: $fishRefInput)
                 }
+                Section(header: Text("Philips Hue")) {
+                    TextField("Hue Bridge IP (e.g. 10.0.0.50)", text: $hueBridgeIPInput)
+                    SecureField("Hue App Key", text: $hueAppKeyInput)
+                }
                 Section(header: Text("Music & Speakers")) {
                     TextField("Default Music Service", text: $musicProviderInput)
                     TextField("Speakers (comma separated)", text: $speakersInput)
@@ -418,10 +632,13 @@ struct HUDView: View {
                         GeminiClient.shared.apiKey = geminiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
                         FishAudioSettings.apiKey = fishKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
                         FishAudioSettings.referenceID = fishRefInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                        HueSettings.bridgeIP = hueBridgeIPInput
+                        HueSettings.appKey = hueAppKeyInput
                         let cleanProvider = musicProviderInput.trimmingCharacters(in: .whitespacesAndNewlines)
                         MusicSettings.defaultProvider = cleanProvider.isEmpty ? "Spotify" : cleanProvider
                         MusicSettings.rawSpeakersText = speakersInput.trimmingCharacters(in: .whitespacesAndNewlines)
                         showSettings = false
+                        voiceEngine.loadHueRooms()
                     }
                 }
             }
@@ -432,6 +649,8 @@ struct HUDView: View {
         geminiKeyInput = GeminiClient.shared.apiKey
         fishKeyInput = FishAudioSettings.apiKey
         fishRefInput = FishAudioSettings.referenceID
+        hueBridgeIPInput = HueSettings.bridgeIP
+        hueAppKeyInput = HueSettings.appKey
         musicProviderInput = MusicSettings.defaultProvider
         speakersInput = MusicSettings.rawSpeakersText
     }
