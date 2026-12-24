@@ -83,12 +83,13 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     private var recognitionGeneration = 0
     private var authorizationRequested = false
     private var tapInstalled = false
+    private var isTransitioningAudio = false
     private var currentSpeechText = ""
 
     private lazy var ttsSession: URLSession = {
         let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 3.5
-        config.timeoutIntervalForResource = 5.0
+        config.timeoutIntervalForRequest = 12.0
+        config.timeoutIntervalForResource = 15.0
         config.waitsForConnectivity = false
         return URLSession(configuration: config)
     }()
@@ -144,7 +145,7 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     }
 
     func manualTapWake() {
-        guard state != .thinking else { return }
+        guard state != .thinking && !isTransitioningAudio else { return }
         armFollowup(turns: 6, seconds: 14)
         speak("At your service, sir.")
     }
@@ -307,38 +308,43 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         followupExpires = Date().addingTimeInterval(seconds)
     }
 
-    private func configureAudioSessionForSpeech() throws {
+    private func configureAudioSessionForSpeech() {
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
-        try session.setActive(true, options: .notifyOthersOnDeactivation)
+        try? session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+        try? session.setActive(true, options: .notifyOthersOnDeactivation)
     }
 
-    private func configureAudioSessionForListening() throws {
+    private func configureAudioSessionForListening() {
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker, .allowBluetooth])
-        try session.setActive(true, options: .notifyOthersOnDeactivation)
+        try? session.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker, .allowBluetooth])
+        try? session.setActive(true, options: .notifyOthersOnDeactivation)
     }
 
     private func stopRecognitionSession() {
         recognitionGeneration += 1
         silenceTimer?.invalidate()
         silenceTimer = nil
+
         recognitionRequest?.endAudio()
+        recognitionRequest = nil
+
         recognitionTask?.cancel()
         recognitionTask = nil
 
+        if audioEngine.isRunning {
+            audioEngine.stop()
+        }
         if tapInstalled {
             audioEngine.inputNode.removeTap(onBus: 0)
             tapInstalled = false
         }
-        if audioEngine.isRunning {
-            audioEngine.stop()
-        }
-        recognitionRequest = nil
     }
 
     private func restartRecognitionSession() {
-        guard state != .speaking && state != .thinking else { return }
+        guard state != .speaking && state != .thinking && !isTransitioningAudio else { return }
+        isTransitioningAudio = true
+        defer { isTransitioningAudio = false }
+
         stopRecognitionSession()
 
         guard let speechRecognizer,
@@ -347,53 +353,59 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
             return
         }
 
+        configureAudioSessionForListening()
+
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.shouldReportPartialResults = true
+        if speechRecognizer.supportsOnDeviceRecognition {
+            request.requiresOnDeviceRecognition = true
+        }
+        recognitionRequest = request
+
+        let inputNode = audioEngine.inputNode
+        let format = inputNode.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else {
+            showError("The microphone did not provide a usable audio format.")
+            return
+        }
+
+        if tapInstalled {
+            inputNode.removeTap(onBus: 0)
+            tapInstalled = false
+        }
+
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self, weak request] buffer, _ in
+            request?.append(buffer)
+            self?.updateMeter(buffer: buffer)
+        }
+        tapInstalled = true
+
+        audioEngine.prepare()
         do {
-            try configureAudioSessionForListening()
-
-            let request = SFSpeechAudioBufferRecognitionRequest()
-            request.shouldReportPartialResults = true
-            if speechRecognizer.supportsOnDeviceRecognition {
-                request.requiresOnDeviceRecognition = true
-            }
-            recognitionRequest = request
-
-            let inputNode = audioEngine.inputNode
-            let format = inputNode.outputFormat(forBus: 0)
-            guard format.sampleRate > 0, format.channelCount > 0 else {
-                showError("The microphone did not provide a usable audio format.")
-                return
-            }
-
-            inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-                request.append(buffer)
-                self?.updateMeter(buffer: buffer)
-            }
-            tapInstalled = true
-
-            audioEngine.prepare()
             try audioEngine.start()
-
-            latestPartial = ""
-            hasFinalizedCurrentUtterance = false
-            let inFollowup = followupTurnsRemaining > 0 && Date() <= followupExpires
-            state = inFollowup ? .listening : .standby
-
-            let generation = recognitionGeneration
-            recognitionTask = speechRecognizer.recognitionTask(with: request) { [weak self] result, error in
-                Task { @MainActor in
-                    guard let self, self.recognitionGeneration == generation else { return }
-                    if let result {
-                        let text = result.bestTranscription.formattedString
-                        self.latestPartial = text
-                        self.handleTranscriptStream(text: text, isFinal: result.isFinal)
-                    }
-                    if error != nil && result?.isFinal != true {
-                        self.restartRecognitionSession()
-                    }
-                }
-            }
         } catch {
             showError("Could not start listening: \(error.localizedDescription)")
+            return
+        }
+
+        latestPartial = ""
+        hasFinalizedCurrentUtterance = false
+        let inFollowup = followupTurnsRemaining > 0 && Date() <= followupExpires
+        state = inFollowup ? .listening : .standby
+
+        let generation = recognitionGeneration
+        recognitionTask = speechRecognizer.recognitionTask(with: request) { [weak self] result, error in
+            Task { @MainActor in
+                guard let self, self.recognitionGeneration == generation else { return }
+                if let result {
+                    let text = result.bestTranscription.formattedString
+                    self.latestPartial = text
+                    self.handleTranscriptStream(text: text, isFinal: result.isFinal)
+                }
+                if error != nil && result?.isFinal != true {
+                    self.restartRecognitionSession()
+                }
+            }
         }
     }
 
@@ -433,7 +445,7 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         }
 
         silenceTimer?.invalidate()
-        silenceTimer = Timer.scheduledTimer(withTimeInterval: 0.32, repeats: false) { [weak self] _ in
+        silenceTimer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: false) { [weak self] _ in
             Task { @MainActor in
                 guard let self, !self.hasFinalizedCurrentUtterance else { return }
                 self.finalizeUtterance(raw: self.latestPartial.isEmpty ? text : self.latestPartial)
@@ -576,12 +588,14 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     }
 
     func speak(_ text: String) {
-        guard !text.isEmpty else {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
             state = .standby
             restartRecognitionSession()
             return
         }
 
+        isTransitioningAudio = true
         fishAudioTask?.cancel()
         fishAudioTask = nil
         speechRequestID += 1
@@ -595,30 +609,25 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
             synthesizer.stopSpeaking(at: .immediate)
         }
 
-        lastReply = text
-        currentSpeechText = text
+        lastReply = trimmed
+        currentSpeechText = trimmed
         state = .speaking
-
-        do {
-            try configureAudioSessionForSpeech()
-        } catch {
-            speakWithSystemVoice(text)
-            return
-        }
+        configureAudioSessionForSpeech()
+        isTransitioningAudio = false
 
         let apiKey = FishAudioSettings.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !apiKey.isEmpty else {
-            speakWithSystemVoice(text)
+            speakWithSystemVoice(trimmed)
             return
         }
 
         fishAudioTask = Task { [weak self] in
-            await self?.speakWithFishAudio(text, apiKey: apiKey, requestID: requestID)
+            await self?.speakWithFishAudio(trimmed, apiKey: apiKey, requestID: requestID)
         }
     }
 
     private func speakWithSystemVoice(_ text: String) {
-        _ = try? configureAudioSessionForSpeech()
+        configureAudioSessionForSpeech()
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = AVSpeechSynthesisVoice(language: "en-GB")
             ?? AVSpeechSynthesisVoice(language: "en-US")
@@ -650,7 +659,7 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         ]
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
-        request.timeoutInterval = 3.5
+        request.timeoutInterval = 12.0
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(freeModel, forHTTPHeaderField: "model")
@@ -666,7 +675,7 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
                 return
             }
 
-            _ = try? configureAudioSessionForSpeech()
+            configureAudioSessionForSpeech()
             let player = try AVAudioPlayer(data: data)
             player.delegate = self
             player.volume = 1.0
