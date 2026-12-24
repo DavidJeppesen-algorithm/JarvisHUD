@@ -307,10 +307,16 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         followupExpires = Date().addingTimeInterval(seconds)
     }
 
-    private func configureAudioSession() throws {
+    private func configureAudioSessionForSpeech() throws {
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth])
-        try session.setActive(true)
+        try session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+        try session.setActive(true, options: .notifyOthersOnDeactivation)
+    }
+
+    private func configureAudioSessionForListening() throws {
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker, .allowBluetooth])
+        try session.setActive(true, options: .notifyOthersOnDeactivation)
     }
 
     private func stopRecognitionSession() {
@@ -342,7 +348,7 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         }
 
         do {
-            try configureAudioSession()
+            try configureAudioSessionForListening()
 
             let request = SFSpeechAudioBufferRecognitionRequest()
             request.shouldReportPartialResults = true
@@ -594,9 +600,9 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         state = .speaking
 
         do {
-            try configureAudioSession()
+            try configureAudioSessionForSpeech()
         } catch {
-            showError("Could not configure audio playback: \(error.localizedDescription)")
+            speakWithSystemVoice(text)
             return
         }
 
@@ -618,9 +624,13 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     }
 
     private func speakWithSystemVoice(_ text: String) {
+        _ = try? configureAudioSessionForSpeech()
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = AVSpeechSynthesisVoice(language: "en-GB")
+            ?? AVSpeechSynthesisVoice(language: "en-US")
+            ?? AVSpeechSynthesisVoice.speechVoices().first
         utterance.rate = 0.56
+        utterance.volume = 1.0
         systemUtterance = utterance
         synthesizer.speak(utterance)
     }
@@ -656,13 +666,16 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
             let (data, response) = try await fastTTSSession.data(for: request)
             guard !Task.isCancelled, requestID == speechRequestID else { return }
             guard let httpResponse = response as? HTTPURLResponse,
-                  (200..<300).contains(httpResponse.statusCode) else {
+                  (200..<300).contains(httpResponse.statusCode),
+                  !data.isEmpty else {
                 speakWithSystemVoice(text)
                 return
             }
 
+            _ = try? configureAudioSessionForSpeech()
             let player = try AVAudioPlayer(data: data)
             player.delegate = self
+            player.volume = 1.0
             guard player.prepareToPlay(), player.play() else {
                 speakWithSystemVoice(text)
                 return
