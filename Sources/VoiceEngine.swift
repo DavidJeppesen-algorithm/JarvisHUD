@@ -85,10 +85,19 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     private var tapInstalled = false
     private var currentSpeechText = ""
 
+    private lazy var fastTTSSession: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 1.8
+        config.timeoutIntervalForResource = 2.2
+        config.waitsForConnectivity = false
+        return URLSession(configuration: config)
+    }()
+
     private var silenceTimer: Timer?
     private var followupTurnsRemaining: Int = 0
     private var followupExpires: Date = .distantPast
     private var latestPartial: String = ""
+    private var hasFinalizedCurrentUtterance = false
 
     override init() {
         super.init()
@@ -359,6 +368,7 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
             try audioEngine.start()
 
             latestPartial = ""
+            hasFinalizedCurrentUtterance = false
             let inFollowup = followupTurnsRemaining > 0 && Date() <= followupExpires
             state = inFollowup ? .listening : .standby
 
@@ -372,7 +382,6 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
                         self.handleTranscriptStream(text: text, isFinal: result.isFinal)
                     }
                     if error != nil && result?.isFinal != true {
-                        self.lastReply = "Speech recognition was interrupted; reconnecting..."
                         self.restartRecognitionSession()
                     }
                 }
@@ -396,7 +405,7 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     }
 
     private func handleTranscriptStream(text: String, isFinal: Bool) {
-        guard state != .speaking && state != .thinking else { return }
+        guard state != .speaking && state != .thinking && !hasFinalizedCurrentUtterance else { return }
         let low = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
         guard !low.isEmpty else { return }
 
@@ -412,16 +421,26 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         state = .listening
         lastHeard = text
 
+        if isFinal {
+            finalizeUtterance(raw: text)
+            return
+        }
+
         silenceTimer?.invalidate()
-        silenceTimer = Timer.scheduledTimer(withTimeInterval: 0.75, repeats: false) { [weak self] _ in
+        silenceTimer = Timer.scheduledTimer(withTimeInterval: 0.32, repeats: false) { [weak self] _ in
             Task { @MainActor in
-                self?.finalizeUtterance(raw: self?.latestPartial ?? text)
+                guard let self, !self.hasFinalizedCurrentUtterance else { return }
+                self.finalizeUtterance(raw: self.latestPartial.isEmpty ? text : self.latestPartial)
             }
         }
     }
 
     private func finalizeUtterance(raw: String) {
+        guard !hasFinalizedCurrentUtterance else { return }
+        hasFinalizedCurrentUtterance = true
         silenceTimer?.invalidate()
+        silenceTimer = nil
+
         let low = raw.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
         guard !low.isEmpty else {
             restartRecognitionSession()
@@ -447,7 +466,7 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         if ["close card", "clear screen", "hide card", "dismiss"].contains(lowerCmd) {
             activeCard = nil
             pendingMusicPrompt = nil
-            speak("Cleared the display, sir.")
+            speak("Cleared, sir.")
             return
         }
 
@@ -478,7 +497,7 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
                 activeCard = GeminiHUDCard(
                     title: "\(MusicSettings.defaultProvider) Ready",
                     subtitle: "Select a Sonos speaker",
-                    spokenSummary: "Which speaker should I play on, sir?",
+                    spokenSummary: "Which speaker, sir?",
                     sections: [
                         GeminiHUDSection(
                             heading: "Available Speakers",
@@ -487,7 +506,7 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
                     ],
                     sources: []
                 )
-                speak("Which speaker should I play on, sir? (\(speakers.joined(separator: ", ")))")
+                speak("Which speaker, sir?")
                 return
             }
         }
@@ -581,6 +600,12 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
             return
         }
 
+        // Instant zero-network voice for short acknowledgements and status replies
+        if text.count <= 38 {
+            speakWithSystemVoice(text)
+            return
+        }
+
         let apiKey = FishAudioSettings.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !apiKey.isEmpty else {
             speakWithSystemVoice(text)
@@ -595,7 +620,7 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     private func speakWithSystemVoice(_ text: String) {
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = AVSpeechSynthesisVoice(language: "en-GB")
-        utterance.rate = 0.51
+        utterance.rate = 0.56
         systemUtterance = utterance
         synthesizer.speak(utterance)
     }
@@ -621,25 +646,18 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         ]
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
-        request.timeoutInterval = 30
+        request.timeoutInterval = 1.8
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(freeModel, forHTTPHeaderField: "model")
 
         do {
             request.httpBody = try JSONSerialization.data(withJSONObject: payload)
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await fastTTSSession.data(for: request)
             guard !Task.isCancelled, requestID == speechRequestID else { return }
-            guard let httpResponse = response as? HTTPURLResponse else {
+            guard let httpResponse = response as? HTTPURLResponse,
+                  (200..<300).contains(httpResponse.statusCode) else {
                 speakWithSystemVoice(text)
-                return
-            }
-            guard (200..<300).contains(httpResponse.statusCode) else {
-                if httpResponse.statusCode == 402 {
-                    speakWithSystemVoice(text)
-                    return
-                }
-                finishFishAudioFailure(text, reason: "the service returned HTTP \(httpResponse.statusCode)", requestID: requestID)
                 return
             }
 
@@ -654,16 +672,6 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
             guard !Task.isCancelled, requestID == speechRequestID else { return }
             speakWithSystemVoice(text)
         }
-    }
-
-    private func finishFishAudioFailure(_ text: String, reason: String, requestID: Int) {
-        guard requestID == speechRequestID else { return }
-        fishAudioTask = nil
-        audioPlayer?.stop()
-        audioPlayer = nil
-        lastReply = "\(text)\nFish Audio TTS failed: \(reason)."
-        state = .standby
-        restartRecognitionSession()
     }
 
     private func showError(_ message: String) {
@@ -697,10 +705,6 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         Task { @MainActor in
             guard self.audioPlayer === player else { return }
-            guard flag else {
-                self.finishFishAudioFailure(self.currentSpeechText, reason: "audio playback failed", requestID: self.speechRequestID)
-                return
-            }
             self.finishCurrentSpeech()
         }
     }
@@ -708,11 +712,7 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
         Task { @MainActor in
             guard self.audioPlayer === player else { return }
-            self.finishFishAudioFailure(
-                self.currentSpeechText,
-                reason: error?.localizedDescription ?? "the generated audio could not be decoded",
-                requestID: self.speechRequestID
-            )
+            self.speakWithSystemVoice(self.currentSpeechText)
         }
     }
 }
