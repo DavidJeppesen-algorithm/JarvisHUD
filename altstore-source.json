@@ -1,20 +1,21 @@
 {
   "name": "JarvisHUD",
   "identifier": "com.david.jarvishud.source",
-  "sourceURL": "https://YOUR_GITHUB_USERNAME.github.io/YOUR_REPO/altstore-source.json",
+  "sourceURL": "https://davidjeppesen-algorithm.github.io/JarvisHUD/altstore-source.json",
   "apps": [
     {
       "name": "JarvisHUD",
       "bundleIdentifier": "com.david.jarvishud",
       "developerName": "David",
       "localizedDescription": "Wall-mounted J.A.R.V.I.S. voice HUD with Sonos and Philips Hue.",
+      "iconURL": "https://davidjeppesen-algorithm.github.io/JarvisHUD/icon.png",
       "versions": [
         {
           "version": "1.1.0",
           "buildVersion": "1",
-          "date": "2026-12-24",
+          "date": "2026-12-25",
           "localizedDescription": "Added version badge and OTA update check.",
-          "downloadURL": "https://github.com/YOUR_GITHUB_USERNAME/YOUR_REPO/releases/latest/download/JarvisHUD.ipa",
+          "downloadURL": "https://github.com/Davidjeppesen-algorithm/JarvisHUD/releases/latest/download/JarvisHUD.ipa",
           "size": 15000000
         }
       ]
