@@ -1,8 +1,8 @@
 {
   "name": "JarvisHUD",
+  "identifier": "com.david.jarvishud.source",
   "subtitle": "J.A.R.V.I.S. Smart Home HUD",
   "description": "Official AltStore source for JarvisHUD.",
-  "iconURL": "https://davidjeppesen-algorithm.github.io/JarvisHUD/icon.png",
   "website": "https://davidjeppesen-algorithm.github.io/JarvisHUD/",
   "sourceURL": "https://davidjeppesen-algorithm.github.io/JarvisHUD/altstore-source.json",
   "apps": [
@@ -11,7 +11,6 @@
       "bundleIdentifier": "com.david.jarvishud",
       "developerName": "David Kruse Jeppesen",
       "localizedDescription": "Wall-mounted J.A.R.V.I.S. voice HUD with Sonos and Philips Hue.",
-      "iconURL": "https://davidjeppesen-algorithm.github.io/JarvisHUD/icon.png",
       "versions": [
         {
           "version": "1.1.0",
