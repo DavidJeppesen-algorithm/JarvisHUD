@@ -10,7 +10,9 @@
       "name": "JarvisHUD",
       "bundleIdentifier": "com.david.jarvishud",
       "developerName": "David Kruse Jeppesen",
+      "subtitle": "Wall-mounted J.A.R.V.I.S. voice HUD",
       "localizedDescription": "Wall-mounted J.A.R.V.I.S. voice HUD with Sonos and Philips Hue.",
+      "tintColor": "#00D4FF",
       "versions": [
         {
           "version": "1.1.0",
