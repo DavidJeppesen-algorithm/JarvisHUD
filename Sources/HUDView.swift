@@ -155,7 +155,10 @@ struct HUDView: View {
             Spacer()
 
             Button(action: {
-                AppUpdater.openUpdaterInAltStore()
+               let sourceURL = "https://davidjeppesen-algorithm.github.io/JarvisHUD/altstore-source.json"
+                if let url = URL(string: "altstore-classic://source?url=\(sourceURL)") {
+                    UIApplication.shared.open(url)
+                }
             }) {
                 HStack(spacing: 5) {
                     Text("v\(AppUpdater.currentVersion)")
