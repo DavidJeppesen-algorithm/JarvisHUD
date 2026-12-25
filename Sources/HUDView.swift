@@ -12,6 +12,7 @@ struct HUDView: View {
     @State private var hueAppKeyInput = ""
     @State private var musicProviderInput = "Spotify"
     @State private var speakersInput = "Kitchen, Badeværelse, Gæstetoilet"
+    @State private var latestVersion: String? = nil
 
     var body: some View {
         ZStack {
@@ -73,6 +74,9 @@ struct HUDView: View {
             loadSettingsInputs()
             voiceEngine.startSystem()
             voiceEngine.loadPlaylists()
+            Task {
+                latestVersion = await AppUpdater.fetchLatestVersion()
+            }
         }
         .sheet(isPresented: $showSettings) {
             settingsSheet
@@ -149,6 +153,35 @@ struct HUDView: View {
             .animation(.easeInOut(duration: 0.2), value: voiceEngine.state)
 
             Spacer()
+
+            Button(action: {
+                AppUpdater.openUpdaterInAltStore()
+            }) {
+                HStack(spacing: 5) {
+                    Text("v\(AppUpdater.currentVersion)")
+                    if let latest = latestVersion, latest != AppUpdater.currentVersion {
+                        Text("• UPDATE (\(latest))")
+                            .foregroundColor(.green)
+                    } else {
+                        Text("• UPDATE")
+                    }
+                }
+                .font(.system(.caption2, design: .monospaced).weight(.bold))
+                .foregroundColor(.cyan.opacity(0.9))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color.black.opacity(0.45))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(
+                            (latestVersion != nil && latestVersion != AppUpdater.currentVersion)
+                                ? Color.green.opacity(0.6)
+                                : Color.cyan.opacity(0.4),
+                            lineWidth: 1
+                        )
+                )
+                .cornerRadius(6)
+            }
 
             Text("AUDIO: \(MusicSettings.defaultProvider.uppercased())")
                 .font(.system(.caption2, design: .monospaced).weight(.semibold))
@@ -725,5 +758,36 @@ private struct ReactorPressStyle: ButtonStyle {
             .scaleEffect(configuration.isPressed ? 0.94 : 1.0)
             .opacity(configuration.isPressed ? 0.9 : 1.0)
             .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+enum AppUpdater {
+    // Replace with your real GitHub Pages URL for altstore-source.json
+    static let sourceURL = URL(string: "https://YOUR_GITHUB_USERNAME.github.io/YOUR_REPO/altstore-source.json")!
+
+    static var currentVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
+    }
+
+    static var currentBuild: String {
+        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
+    }
+
+    static func fetchLatestVersion() async -> String? {
+        guard let (data, _) = try? await URLSession.shared.data(from: sourceURL),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let apps = json["apps"] as? [[String: Any]],
+              let versions = apps.first?["versions"] as? [[String: Any]],
+              let latest = versions.first?["version"] as? String else {
+            return nil
+        }
+        return latest
+    }
+
+    static func openUpdaterInAltStore() {
+        let encoded = sourceURL.absoluteString.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? sourceURL.absoluteString
+        if let url = URL(string: "altstore-classic://source?url=\(encoded)") {
+            UIApplication.shared.open(url)
+        }
     }
 }
