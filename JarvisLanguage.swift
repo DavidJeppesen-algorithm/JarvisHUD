@@ -62,3 +62,18 @@ final class JarvisLanguageManager: ObservableObject {
         "\(baseSystemPrompt)\n\n\(current.promptInstruction)"
     }
 }
+
+/// Drop `JarvisLanguagePicker()` anywhere inside your HUD view
+struct JarvisLanguagePicker: View {
+    @ObservedObject private var langManager = JarvisLanguageManager.shared
+
+    var body: some View {
+        Picker("Language", selection: $langManager.current) {
+            ForEach(JarvisLanguage.allCases) { lang in
+                Text(lang.label).tag(lang)
+            }
+        }
+        .pickerStyle(.segmented)
+        .frame(width: 100)
+    }
+}
