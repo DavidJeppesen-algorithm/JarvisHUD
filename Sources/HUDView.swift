@@ -155,7 +155,7 @@ struct HUDView: View {
             Spacer()
 
             Button(action: {
-               let sourceURL = "https://davidjeppesen-algorithm.github.io/JarvisHUD/altstore-source.json"
+                let sourceURL = "https://davidjeppesen-algorithm.github.io/JarvisHUD/altstore-source.json"
                 if let url = URL(string: "altstore-classic://source?url=\(sourceURL)") {
                     UIApplication.shared.open(url)
                 }
@@ -185,6 +185,10 @@ struct HUDView: View {
                 )
                 .cornerRadius(6)
             }
+
+            // Language toggle (EN / DA)
+            JarvisLanguagePicker()
+                .fixedSize()
 
             Text("AUDIO: \(MusicSettings.defaultProvider.uppercased())")
                 .font(.system(.caption2, design: .monospaced).weight(.semibold))
@@ -642,6 +646,13 @@ struct HUDView: View {
     private var settingsSheet: some View {
         NavigationView {
             Form {
+                Section(header: Text("Language")) {
+                    HStack {
+                        Text("Jarvis Language")
+                        Spacer()
+                        JarvisLanguagePicker()
+                    }
+                }
                 Section(header: Text("Gemini")) {
                     SecureField("Gemini API Key", text: $geminiKeyInput)
                 }
@@ -745,10 +756,7 @@ private struct JarvisCoreReactorView: View {
                     .foregroundColor(.white.opacity(0.82))
                     .frame(width: 100)
             }
-            .frame(width: 120, height: 120, alignment: .center)
         }
-        .frame(width: 230, height: 230)
-        .contentShape(Circle())
         .onAppear {
             spin = true
         }
@@ -758,39 +766,7 @@ private struct JarvisCoreReactorView: View {
 private struct ReactorPressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.94 : 1.0)
-            .opacity(configuration.isPressed ? 0.9 : 1.0)
+            .scaleEffect(configuration.isPressed ? 0.95 : 1.0)
             .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
-    }
-}
-
-enum AppUpdater {
-    // Replace with your real GitHub Pages URL for altstore-source.json
-    static let sourceURL = URL(string: "https://YOUR_GITHUB_USERNAME.github.io/YOUR_REPO/altstore-source.json")!
-
-    static var currentVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
-    }
-
-    static var currentBuild: String {
-        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
-    }
-
-    static func fetchLatestVersion() async -> String? {
-        guard let (data, _) = try? await URLSession.shared.data(from: sourceURL),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let apps = json["apps"] as? [[String: Any]],
-              let versions = apps.first?["versions"] as? [[String: Any]],
-              let latest = versions.first?["version"] as? String else {
-            return nil
-        }
-        return latest
-    }
-
-    static func openUpdaterInAltStore() {
-        let encoded = sourceURL.absoluteString.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? sourceURL.absoluteString
-        if let url = URL(string: "altstore-classic://source?url=\(encoded)") {
-            UIApplication.shared.open(url)
-        }
     }
 }
