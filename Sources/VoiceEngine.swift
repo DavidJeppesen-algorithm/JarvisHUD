@@ -72,7 +72,7 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     @Published var hueStatusMessage: String = ""
 
     private let audioEngine = AVAudioEngine()
-    private let speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+    private var speechRecognizer: SFSpeechRecognizer?
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
     private let synthesizer = AVSpeechSynthesizer()
@@ -85,6 +85,7 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     private var tapInstalled = false
     private var isTransitioningAudio = false
     private var currentSpeechText = ""
+    private var languageCancellable: AnyCancellable?
 
     private lazy var ttsSession: URLSession = {
         let config = URLSessionConfiguration.default
@@ -100,10 +101,37 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     private var latestPartial: String = ""
     private var hasFinalizedCurrentUtterance = false
 
+    private var isDanish: Bool {
+        JarvisLanguageManager.shared.current == .danish
+    }
+
+    private func localized(_ en: String, _ da: String) -> String {
+        isDanish ? da : en
+    }
+
     override init() {
         super.init()
         UserDefaults.standard.set("s3-pro-free", forKey: "fish_audio_model")
         synthesizer.delegate = self
+        rebuildSpeechRecognizer(for: JarvisLanguageManager.shared.current)
+        lastReply = localized("Systems online, sir.", "Systemerne er online, sir.")
+
+        languageCancellable = JarvisLanguageManager.shared.$current
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] newLang in
+                guard let self else { return }
+                self.rebuildSpeechRecognizer(for: newLang)
+                if self.state == .standby && !self.isTransitioningAudio {
+                    self.lastReply = newLang == .danish ? "Systemerne er online, sir." : "Systems online, sir."
+                    self.restartRecognitionSession()
+                }
+            }
+    }
+
+    private func rebuildSpeechRecognizer(for language: JarvisLanguage) {
+        speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: language.speechLocaleIdentifier))
+            ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
     }
 
     func clearCard() {
@@ -111,30 +139,46 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     }
 
     func startSystem() {
-        guard !authorizationRequested else { return }
+        guard !authorizationRequested else {
+            restartRecognitionSession()
+            return
+        }
         authorizationRequested = true
-        lastReply = "Requesting speech and microphone access..."
+        lastReply = localized(
+            "Requesting speech and microphone access...",
+            "Beder om adgang til talegenkendelse og mikrofon..."
+        )
 
         SFSpeechRecognizer.requestAuthorization { [weak self] authorization in
             Task { @MainActor in
                 guard let self else { return }
                 guard authorization == .authorized else {
-                    self.showError("Speech recognition access is required. Enable it in Settings.")
+                    self.showError(self.localized(
+                        "Speech recognition access is required. Enable it in Settings.",
+                        "Adgang til talegenkendelse er påkrævet. Slå det til i Indstillinger."
+                    ))
                     return
                 }
 
                 AVAudioSession.sharedInstance().requestRecordPermission { granted in
                     Task { @MainActor in
                         guard granted else {
-                            self.showError("Microphone access is required. Enable it in Settings.")
+                            self.showError(self.localized(
+                                "Microphone access is required. Enable it in Settings.",
+                                "Mikrofonadgang er påkrævet. Slå det til i Indstillinger."
+                            ))
                             return
                         }
+                        self.rebuildSpeechRecognizer(for: JarvisLanguageManager.shared.current)
                         guard let speechRecognizer = self.speechRecognizer,
                               speechRecognizer.isAvailable else {
-                            self.showError("Speech recognition is unavailable on this device right now.")
+                            self.showError(self.localized(
+                                "Speech recognition is unavailable on this device right now.",
+                                "Talegenkendelse er ikke tilgængelig på denne enhed lige nu."
+                            ))
                             return
                         }
-                        self.lastReply = "Systems online, sir."
+                        self.lastReply = self.localized("Systems online, sir.", "Systemerne er online, sir.")
                         Task { await SonosController.shared.refreshZones() }
                         self.loadHueRooms()
                         self.restartRecognitionSession()
@@ -147,12 +191,15 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     func manualTapWake() {
         guard state != .thinking && !isTransitioningAudio else { return }
         armFollowup(turns: 6, seconds: 14)
-        speak("At your service, sir.")
+        speak(localized("At your service, sir.", "Til tjeneste, sir."))
     }
 
     func loadHueRooms() {
         guard HueSettings.isConfigured else {
-            hueStatusMessage = "Configure Hue Bridge IP & App Key in Settings."
+            hueStatusMessage = localized(
+                "Configure Hue Bridge IP & App Key in Settings.",
+                "Indstil Hue Bridge IP og App Key i Indstillinger."
+            )
             return
         }
         Task {
@@ -162,7 +209,9 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
                 if self.selectedHueRoomID == nil || !rooms.contains(where: { $0.id == self.selectedHueRoomID }) {
                     self.selectedHueRoomID = rooms.first?.id
                 }
-                self.hueStatusMessage = rooms.isEmpty ? "No Hue rooms found." : "Connected (\(rooms.count) rooms)"
+                self.hueStatusMessage = rooms.isEmpty
+                    ? self.localized("No Hue rooms found.", "Ingen Hue-rum fundet.")
+                    : self.localized("Connected (\(rooms.count) rooms)", "Forbundet (\(rooms.count) rum)")
             } catch {
                 self.hueStatusMessage = error.localizedDescription
             }
@@ -176,7 +225,7 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
 
     func setHuePower(on: Bool) {
         guard let room = currentHueRoom else {
-            hueStatusMessage = "Select a Hue room first."
+            hueStatusMessage = localized("Select a Hue room first.", "Vælg et Hue-rum først.")
             return
         }
         Task {
@@ -194,7 +243,7 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
 
     func adjustHueBrightness(delta: Double) {
         guard let room = currentHueRoom else {
-            hueStatusMessage = "Select a Hue room first."
+            hueStatusMessage = localized("Select a Hue room first.", "Vælg et Hue-rum først.")
             return
         }
         Task {
@@ -213,7 +262,7 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     func selectSpeaker(_ speaker: String, action: String = "play", value: Int? = nil) {
         let cleaned = speaker.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { return }
-        let query = pendingMusicPrompt ?? "music"
+        let query = pendingMusicPrompt ?? localized("music", "musik")
         pendingMusicPrompt = nil
         let provider = MusicSettings.defaultProvider
 
@@ -225,16 +274,16 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
                 let result = await SonosController.shared.execute(action: action, zone: zone, value: value)
                 self.activeCard = GeminiHUDCard(
                     title: "\(provider) // \(zone.displayName)",
-                    subtitle: "Action: \(action.uppercased())",
+                    subtitle: self.localized("Action: \(action.uppercased())", "Handling: \(action.uppercased())"),
                     spokenSummary: result,
                     sections: [
                         GeminiHUDSection(
-                            heading: "Sonos Status",
+                            heading: self.localized("Sonos Status", "Sonos-status"),
                             items: [
-                                "Speaker: \(zone.displayName) (\(zone.ip))",
-                                "Action: \(action)",
-                                "Request: \(query)",
-                                "Result: \(result)"
+                                self.localized("Speaker: \(zone.displayName) (\(zone.ip))", "Højttaler: \(zone.displayName) (\(zone.ip))"),
+                                self.localized("Action: \(action)", "Handling: \(action)"),
+                                self.localized("Request: \(query)", "Forespørgsel: \(query)"),
+                                self.localized("Result: \(result)", "Resultat: \(result)")
                             ]
                         )
                     ],
@@ -245,19 +294,23 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
             }
 
             let available = SonosController.shared.zones.map(\.displayName).joined(separator: ", ")
+            let msg = self.localized(
+                "I couldn't find a speaker called \(cleaned), sir. Available speakers are \(available).",
+                "Jeg kunne ikke finde en højttaler kaldet \(cleaned), sir. Tilgængelige højttalere er \(available)."
+            )
             self.activeCard = GeminiHUDCard(
-                title: "Speaker Not Found",
-                subtitle: "Try one of your Sonos zones",
-                spokenSummary: "I couldn't find a speaker called \(cleaned), sir. Available speakers are \(available).",
+                title: self.localized("Speaker Not Found", "Højttaler ikke fundet"),
+                subtitle: self.localized("Try one of your Sonos zones", "Prøv en af dine Sonos-zoner"),
+                spokenSummary: msg,
                 sections: [
                     GeminiHUDSection(
-                        heading: "Available Sonos Speakers",
+                        heading: self.localized("Available Sonos Speakers", "Tilgængelige Sonos-højttalere"),
                         items: SonosController.shared.zones.map(\.displayName)
                     )
                 ],
                 sources: []
             )
-            self.speak("I couldn't find a speaker called \(cleaned), sir. Available speakers are \(available).")
+            self.speak(msg)
         }
     }
 
@@ -276,7 +329,10 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         let zone = SonosController.shared.zones.first(where: { $0.ip == selectedSpeakerIP })
             ?? SonosController.shared.zones.first
         guard let zone else {
-            speak("I couldn't find any Sonos speakers right now, sir.")
+            speak(localized(
+                "I couldn't find any Sonos speakers right now, sir.",
+                "Jeg kunne ikke finde nogen Sonos-højttalere lige nu, sir."
+            ))
             return
         }
 
@@ -285,15 +341,15 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
             let result = await SonosController.shared.playFavorite(favorite, on: zone)
             self.activeCard = GeminiHUDCard(
                 title: favorite.title,
-                subtitle: "Playing on \(zone.displayName)",
+                subtitle: self.localized("Playing on \(zone.displayName)", "Afspiller på \(zone.displayName)"),
                 spokenSummary: result,
                 sections: [
                     GeminiHUDSection(
-                        heading: "Now Playing",
+                        heading: self.localized("Now Playing", "Spiller nu"),
                         items: [
-                            "Playlist: \(favorite.title)",
-                            "Speaker: \(zone.displayName) (\(zone.ip))",
-                            "Source: \(MusicSettings.defaultProvider)"
+                            self.localized("Playlist: \(favorite.title)", "Playliste: \(favorite.title)"),
+                            self.localized("Speaker: \(zone.displayName) (\(zone.ip))", "Højttaler: \(zone.displayName) (\(zone.ip))"),
+                            self.localized("Source: \(MusicSettings.defaultProvider)", "Kilde: \(MusicSettings.defaultProvider)")
                         ]
                     )
                 ],
@@ -346,10 +402,14 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         defer { isTransitioningAudio = false }
 
         stopRecognitionSession()
+        rebuildSpeechRecognizer(for: JarvisLanguageManager.shared.current)
 
         guard let speechRecognizer,
               speechRecognizer.isAvailable else {
-            showError("Speech recognition is unavailable. Check your connection and try again.")
+            showError(localized(
+                "Speech recognition is unavailable. Check your connection and try again.",
+                "Talegenkendelse er ikke tilgængelig. Tjek din forbindelse og prøv igen."
+            ))
             return
         }
 
@@ -357,15 +417,15 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
 
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
-        if speechRecognizer.supportsOnDeviceRecognition {
-            request.requiresOnDeviceRecognition = true
-        }
         recognitionRequest = request
 
         let inputNode = audioEngine.inputNode
         let format = inputNode.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {
-            showError("The microphone did not provide a usable audio format.")
+            showError(localized(
+                "The microphone did not provide a usable audio format.",
+                "Mikrofonen leverede ikke et brugbart lydformat."
+            ))
             return
         }
 
@@ -384,7 +444,10 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         do {
             try audioEngine.start()
         } catch {
-            showError("Could not start listening: \(error.localizedDescription)")
+            showError(localized(
+                "Could not start listening: \(error.localizedDescription)",
+                "Kunne ikke starte lytning: \(error.localizedDescription)"
+            ))
             return
         }
 
@@ -428,7 +491,7 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         guard !low.isEmpty else { return }
 
         let inFollowup = (followupTurnsRemaining > 0 && Date() <= followupExpires) || pendingMusicPrompt != nil
-        let wakeWords = ["hey jarvis", "jarvis", "hi jarvis"]
+        let wakeWords = ["hey jarvis", "jarvis", "hi jarvis", "hej jarvis"]
         let detectedWake = wakeWords.first { low.contains($0) }
 
         if !inFollowup && detectedWake == nil {
@@ -466,7 +529,7 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         }
 
         var command = raw
-        for prefix in ["hey jarvis", "hi jarvis", "jarvis"] {
+        for prefix in ["hey jarvis", "hi jarvis", "hej jarvis", "jarvis"] {
             if let range = command.range(of: prefix, options: .caseInsensitive) {
                 command.removeSubrange(range)
                 break
@@ -476,22 +539,24 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
 
         if command.isEmpty {
             armFollowup(turns: 6, seconds: 14)
-            speak("At your service, sir.")
+            speak(localized("At your service, sir.", "Til tjeneste, sir."))
             return
         }
 
         let lowerCmd = command.lowercased()
-        if ["close card", "clear screen", "hide card", "dismiss"].contains(lowerCmd) {
+        let closePhrases = ["close card", "clear screen", "hide card", "dismiss", "luk kort", "ryd skærmen", "luk"]
+        if closePhrases.contains(where: { lowerCmd == $0 }) {
             activeCard = nil
             pendingMusicPrompt = nil
-            speak("Cleared the display, sir.")
+            speak(localized("Cleared the display, sir.", "Ryddede skærmen, sir."))
             return
         }
 
-        if ["never mind", "stop listening", "go to sleep"].contains(lowerCmd) {
+        let sleepPhrases = ["never mind", "stop listening", "go to sleep", "glem det", "stop med at lytte", "gå på standby"]
+        if sleepPhrases.contains(where: { lowerCmd == $0 }) {
             followupTurnsRemaining = 0
             pendingMusicPrompt = nil
-            speak("Standing by, sir.")
+            speak(localized("Standing by, sir.", "Går på standby, sir."))
             return
         }
 
@@ -512,19 +577,20 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
                 pendingMusicPrompt = command
                 armFollowup(turns: 5, seconds: 15)
                 let speakers = SonosController.shared.zones.map(\.displayName)
+                let askSpeaker = localized("Which speaker should I play on, sir?", "Hvilken højttaler skal jeg spille på, sir?")
                 activeCard = GeminiHUDCard(
-                    title: "\(MusicSettings.defaultProvider) Ready",
-                    subtitle: "Select a Sonos speaker",
-                    spokenSummary: "Which speaker should I play on, sir?",
+                    title: localized("\(MusicSettings.defaultProvider) Ready", "\(MusicSettings.defaultProvider) klar"),
+                    subtitle: localized("Select a Sonos speaker", "Vælg en Sonos-højttaler"),
+                    spokenSummary: askSpeaker,
                     sections: [
                         GeminiHUDSection(
-                            heading: "Available Speakers",
+                            heading: localized("Available Speakers", "Tilgængelige højttalere"),
                             items: speakers
                         )
                     ],
                     sources: []
                 )
-                speak("Which speaker should I play on, sir?")
+                speak(askSpeaker)
                 return
             }
         }
@@ -542,14 +608,14 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     }
 
     private func detectSonosAction(_ lower: String) -> String? {
-        if lower.contains("pause") { return "pause" }
-        if lower.contains("stop music") || lower.contains("stop playback") { return "stop" }
-        if lower.contains("next song") || lower.contains("next track") || lower.contains("skip") { return "next" }
-        if lower.contains("previous song") || lower.contains("previous track") { return "previous" }
-        if lower.contains("unmute") { return "unmute" }
-        if lower.contains("mute") { return "mute" }
-        if lower.contains("volume up") || lower.contains("turn it up") { return "volume_up" }
-        if lower.contains("volume down") || lower.contains("turn it down") { return "volume_down" }
+        if lower.contains("pause") || lower.contains("sæt på pause") { return "pause" }
+        if lower.contains("stop music") || lower.contains("stop playback") || lower.contains("stop musik") { return "stop" }
+        if lower.contains("next song") || lower.contains("next track") || lower.contains("skip") || lower.contains("næste sang") || lower.contains("næste nummer") { return "next" }
+        if lower.contains("previous song") || lower.contains("previous track") || lower.contains("forrige sang") || lower.contains("forrige nummer") { return "previous" }
+        if lower.contains("unmute") || lower.contains("slå lyd til") { return "unmute" }
+        if lower.contains("mute") || lower.contains("slå lyd fra") { return "mute" }
+        if lower.contains("volume up") || lower.contains("turn it up") || lower.contains("skru op") { return "volume_up" }
+        if lower.contains("volume down") || lower.contains("turn it down") || lower.contains("skru ned") { return "volume_down" }
 
         let playTriggers = [
             "play some music",
@@ -561,10 +627,17 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
             "play spotify",
             "start music",
             "resume music",
-            "resume"
+            "resume",
+            "spil noget musik",
+            "spil musik",
+            "sæt musik på",
+            "spil en sang",
+            "spil spotify",
+            "start musikken",
+            "fortsæt"
         ]
         if playTriggers.contains(where: { lower.contains($0) }) ||
-            (lower.hasPrefix("play ") && !lower.contains("recipe") && !lower.contains("how to")) {
+            ((lower.hasPrefix("play ") || lower.hasPrefix("spil ")) && !lower.contains("recipe") && !lower.contains("how to") && !lower.contains("opskrift")) {
             return "play"
         }
         return nil
@@ -575,13 +648,16 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
             return zone.displayName
         }
         let lower = command.lowercased()
-        if let range = lower.range(of: " on ") {
-            let candidate = command[range.upperBound...]
-                .replacingOccurrences(of: "speaker", with: "", options: .caseInsensitive)
-                .replacingOccurrences(of: "the ", with: "", options: .caseInsensitive)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !candidate.isEmpty {
-                return candidate
+        for prep in [" on ", " på "] {
+            if let range = lower.range(of: prep) {
+                let candidate = command[range.upperBound...]
+                    .replacingOccurrences(of: "speaker", with: "", options: .caseInsensitive)
+                    .replacingOccurrences(of: "højttaler", with: "", options: .caseInsensitive)
+                    .replacingOccurrences(of: "the ", with: "", options: .caseInsensitive)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !candidate.isEmpty {
+                    return candidate
+                }
             }
         }
         return nil
@@ -629,9 +705,14 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     private func speakWithSystemVoice(_ text: String) {
         configureAudioSessionForSpeech()
         let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = AVSpeechSynthesisVoice(language: "en-GB")
-            ?? AVSpeechSynthesisVoice(language: "en-US")
-            ?? AVSpeechSynthesisVoice.speechVoices().first
+        if isDanish {
+            utterance.voice = AVSpeechSynthesisVoice(language: "da-DK")
+                ?? AVSpeechSynthesisVoice.speechVoices().first
+        } else {
+            utterance.voice = AVSpeechSynthesisVoice(language: "en-GB")
+                ?? AVSpeechSynthesisVoice(language: "en-US")
+                ?? AVSpeechSynthesisVoice.speechVoices().first
+        }
         utterance.rate = 0.51
         utterance.volume = 1.0
         systemUtterance = utterance
