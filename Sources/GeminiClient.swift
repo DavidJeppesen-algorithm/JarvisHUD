@@ -33,8 +33,8 @@ final class GeminiClient {
         set { UserDefaults.standard.set(newValue, forKey: "gemini_api_key") }
     }
 
-    private let systemInstruction = """
-    You are J.A.R.V.I.S., a fast, dry-witted British AI home butler running on a wall-mounted iPad terminal. Address the user as "sir".
+    private let baseSystemInstruction = """
+    You are J.A.R.V.I.S., a fast, dry-witted AI home butler running on a wall-mounted iPad terminal. Address the user as "sir".
     Always respond with valid JSON matching this exact schema:
     {
       "spoken": "1 to 2 crisp, natural sentences max for voice output.",
@@ -52,18 +52,30 @@ final class GeminiClient {
     Do not wrap JSON in markdown fences.
     """
 
+    @MainActor
+    private func localized(_ en: String, _ da: String) -> String {
+        JarvisLanguageManager.shared.current == .danish ? da : en
+    }
+
     func askDetailed(_ prompt: String) async -> GeminiTurnResult {
         let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else {
-            let msg = "Please tap the gear icon in the top corner to enter your Gemini API key, sir."
+            let msg = await localized(
+                "Please tap the gear icon in the top corner to enter your Gemini API key, sir.",
+                "Tryk venligst på tandhjulet i øverste hjørne for at indtaste din Gemini API-nøgle, sir."
+            )
             return GeminiTurnResult(spokenReply: msg, card: nil)
         }
 
         var components = URLComponents(string: "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent")
         components?.queryItems = [URLQueryItem(name: "key", value: key)]
         guard let url = components?.url else {
-            let msg = "Invalid API endpoint, sir."
+            let msg = await localized("Invalid API endpoint, sir.", "Ugyldigt API-slutpunkt, sir.")
             return GeminiTurnResult(spokenReply: msg, card: nil)
+        }
+
+        let activeSystemInstruction = await MainActor.run {
+            JarvisLanguageManager.shared.applyLanguage(to: self.baseSystemInstruction)
         }
 
         let responseSchema: [String: Any] = [
@@ -91,7 +103,7 @@ final class GeminiClient {
         ]
 
         let payload: [String: Any] = [
-            "systemInstruction": ["parts": [["text": systemInstruction]]],
+            "systemInstruction": ["parts": [["text": activeSystemInstruction]]],
             "contents": [["role": "user", "parts": [["text": prompt]]]],
             "generationConfig": [
                 "responseMimeType": "application/json",
@@ -108,12 +120,18 @@ final class GeminiClient {
             req.httpBody = try JSONSerialization.data(withJSONObject: payload)
             let (data, response) = try await URLSession.shared.data(for: req)
             guard let httpResponse = response as? HTTPURLResponse else {
-                let msg = "Gemini returned an invalid response, sir."
+                let msg = await localized(
+                    "Gemini returned an invalid response, sir.",
+                    "Gemini returnerede et ugyldigt svar, sir."
+                )
                 return GeminiTurnResult(spokenReply: msg, card: nil)
             }
             guard (200..<300).contains(httpResponse.statusCode) else {
                 let rawError = String(data: data, encoding: .utf8) ?? ""
-                let msg = "Gemini returned HTTP \(httpResponse.statusCode): \(rawError), sir."
+                let msg = await localized(
+                    "Gemini returned HTTP \(httpResponse.statusCode): \(rawError), sir.",
+                    "Gemini returnerede HTTP \(httpResponse.statusCode): \(rawError), sir."
+                )
                 return GeminiTurnResult(spokenReply: msg, card: nil)
             }
 
@@ -123,7 +141,10 @@ final class GeminiClient {
                   let content = firstCandidate["content"] as? [String: Any],
                   let parts = content["parts"] as? [[String: Any]],
                   let rawText = parts.compactMap({ $0["text"] as? String }).first else {
-                let msg = "I received an empty response from the server, sir."
+                let msg = await localized(
+                    "I received an empty response from the server, sir.",
+                    "Jeg modtog et tomt svar fra serveren, sir."
+                )
                 return GeminiTurnResult(spokenReply: msg, card: nil)
             }
 
@@ -171,10 +192,16 @@ final class GeminiClient {
             let fallbackText = cleanedJSON.trimmingCharacters(in: .whitespacesAndNewlines)
             return GeminiTurnResult(spokenReply: fallbackText, card: nil)
         } catch let error as NSError where error.domain == NSURLErrorDomain {
-            let msg = "I couldn't reach Gemini right now: \(error.localizedDescription), sir."
+            let msg = await localized(
+                "I couldn't reach Gemini right now: \(error.localizedDescription), sir.",
+                "Jeg kunne ikke nå Gemini lige nu: \(error.localizedDescription), sir."
+            )
             return GeminiTurnResult(spokenReply: msg, card: nil)
         } catch {
-            let msg = "Gemini returned a response I couldn't read, sir."
+            let msg = await localized(
+                "Gemini returned a response I couldn't read, sir.",
+                "Gemini returnerede et svar, jeg ikke kunne læse, sir."
+            )
             return GeminiTurnResult(spokenReply: msg, card: nil)
         }
     }
