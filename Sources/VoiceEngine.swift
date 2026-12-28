@@ -101,6 +101,13 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     private var latestPartial: String = ""
     private var hasFinalizedCurrentUtterance = false
 
+    private enum HueVoiceAction {
+        case turnOn
+        case turnOff
+        case brighten
+        case dim
+    }
+
     private var isDanish: Bool {
         JarvisLanguageManager.shared.current == .danish
     }
@@ -595,6 +602,11 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
             }
         }
 
+        if let hueAction = detectHueAction(lowerCmd) {
+            handleHueVoiceCommand(command: command, lower: lowerCmd, action: hueAction)
+            return
+        }
+
         state = .thinking
         lastHeard = command
         if followupTurnsRemaining > 0 { followupTurnsRemaining -= 1 }
@@ -661,6 +673,110 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
             }
         }
         return nil
+    }
+
+    private func detectHueAction(_ lower: String) -> HueVoiceAction? {
+        let mentionsLight = lower.contains("light") || lower.contains("lights")
+            || lower.contains("lamp") || lower.contains("hue")
+            || lower.contains("lys") || lower.contains("lyset") || lower.contains("lampe")
+
+        guard mentionsLight else { return nil }
+
+        if lower.contains("turn off") || lower.contains("switch off") || lower.contains("lights off")
+            || lower.contains("sluk") {
+            return .turnOff
+        }
+        if lower.contains("turn on") || lower.contains("switch on") || lower.contains("lights on")
+            || lower.contains("tænd") {
+            return .turnOn
+        }
+        if lower.contains("dim") || lower.contains("lower") || lower.contains("darker")
+            || lower.contains("dæmp") || lower.contains("skru ned") {
+            return .dim
+        }
+        if lower.contains("brighter") || lower.contains("brighten") || lower.contains("higher")
+            || lower.contains("skru op") || lower.contains("lysere") {
+            return .brighten
+        }
+        return nil
+    }
+
+    private func handleHueVoiceCommand(command: String, lower: String, action: HueVoiceAction) {
+        guard HueSettings.isConfigured else {
+            speak(localized(
+                "Please configure your Hue Bridge IP and App Key in Settings first, sir.",
+                "Indstil venligst din Hue Bridge IP og App Key i Indstillinger først, sir."
+            ))
+            return
+        }
+
+        state = .thinking
+        Task {
+            do {
+                if self.hueRooms.isEmpty {
+                    let rooms = try await HueController.shared.fetchRooms()
+                    self.hueRooms = rooms
+                    if self.selectedHueRoomID == nil {
+                        self.selectedHueRoomID = rooms.first?.id
+                    }
+                }
+
+                // Try matching a room name mentioned in the command; otherwise fall back to the currently selected room
+                let targetRoom = self.hueRooms.first(where: { lower.contains($0.name.lowercased()) })
+                    ?? self.currentHueRoom
+
+                guard let room = targetRoom else {
+                    self.speak(self.localized(
+                        "I couldn't find any Hue rooms, sir.",
+                        "Jeg kunne ikke finde nogen Hue-rum, sir."
+                    ))
+                    return
+                }
+
+                self.selectedHueRoomID = room.id
+                let updated: HueRoom
+                let reply: String
+
+                switch action {
+                case .turnOn:
+                    updated = try await HueController.shared.setPower(room: room, on: true)
+                    reply = self.localized(
+                        "Turned on the lights in \(updated.name), sir.",
+                        "Tændte lyset i \(updated.name), sir."
+                    )
+                case .turnOff:
+                    updated = try await HueController.shared.setPower(room: room, on: false)
+                    reply = self.localized(
+                        "Turned off the lights in \(updated.name), sir.",
+                        "Slukkede lyset i \(updated.name), sir."
+                    )
+                case .brighten:
+                    updated = try await HueController.shared.adjustBrightness(room: room, delta: 15)
+                    reply = self.localized(
+                        "Brightened \(updated.name) to \(Int(round(updated.brightness))) percent, sir.",
+                        "Skruede lyset i \(updated.name) op til \(Int(round(updated.brightness))) procent, sir."
+                    )
+                case .dim:
+                    updated = try await HueController.shared.adjustBrightness(room: room, delta: -15)
+                    reply = self.localized(
+                        "Dimmed \(updated.name) to \(Int(round(updated.brightness))) percent, sir.",
+                        "Dæmpede lyset i \(updated.name) til \(Int(round(updated.brightness))) procent, sir."
+                    )
+                }
+
+                if let idx = self.hueRooms.firstIndex(where: { $0.id == updated.id }) {
+                    self.hueRooms[idx] = updated
+                }
+                self.hueStatusMessage = "\(updated.name): \(updated.isOn ? "ON • \(Int(round(updated.brightness)))%" : "OFF")"
+                self.speak(reply)
+            } catch {
+                self.hueStatusMessage = "Hue error: \(error.localizedDescription)"
+                self.speak(self.localized(
+                    "I couldn't control the Hue lights right now, sir.",
+                    "Jeg kunne ikke styre Hue-lyset lige nu, sir."
+                ))
+            }
+        }
     }
 
     func speak(_ text: String) {
