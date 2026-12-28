@@ -39,6 +39,14 @@ final class GeminiClient {
         "gemini-4-neon"
     ]
 
+    // Rolling short-term memory (last 6 turns = up to 12 messages)
+    private var conversationHistory: [[String: Any]] = []
+    private let maxHistoryMessages = 12
+
+    func clearMemory() {
+        conversationHistory.removeAll()
+    }
+
     private let baseSystemInstruction = """
     You are J.A.R.V.I.S., a fast, dry-witted AI home butler running on a wall-mounted iPad terminal. Address the user as "sir".
     Always respond with valid JSON matching this exact schema:
@@ -83,6 +91,10 @@ final class GeminiClient {
             JarvisLanguageManager.shared.applyLanguage(to: self.baseSystemInstruction)
         }
 
+        let userTurn: [String: Any] = ["role": "user", "parts": [["text": prompt]]]
+        var contents = conversationHistory
+        contents.append(userTurn)
+
         let responseSchema: [String: Any] = [
             "type": "OBJECT",
             "properties": [
@@ -109,7 +121,7 @@ final class GeminiClient {
 
         let payload: [String: Any] = [
             "systemInstruction": ["parts": [["text": activeSystemInstruction]]],
-            "contents": [["role": "user", "parts": [["text": prompt]]]],
+            "contents": contents,
             "generationConfig": [
                 "responseMimeType": "application/json",
                 "responseSchema": responseSchema
@@ -133,7 +145,6 @@ final class GeminiClient {
         for model in candidateModels {
             guard let url = makeEndpointURL(model: model, apiKey: key) else { continue }
 
-            // Up to 2 quick retries per model on 503/429 before moving to the next model
             let maxAttemptsForModel = 2
             for attempt in 0..<maxAttemptsForModel {
                 var req = URLRequest(url: url)
@@ -144,9 +155,7 @@ final class GeminiClient {
 
                 do {
                     let (data, response) = try await URLSession.shared.data(for: req)
-                    guard let httpResponse = response as? HTTPURLResponse else {
-                        continue
-                    }
+                    guard let httpResponse = response as? HTTPURLResponse else { continue }
 
                     if httpResponse.statusCode == 503 || httpResponse.statusCode == 429 {
                         hitOverload = true
@@ -177,6 +186,14 @@ final class GeminiClient {
                     }
 
                     let cleanedJSON = stripCodeFences(rawText)
+
+                    // Save turn to rolling memory
+                    let modelTurn: [String: Any] = ["role": "model", "parts": [["text": cleanedJSON]]]
+                    conversationHistory.append(userTurn)
+                    conversationHistory.append(modelTurn)
+                    if conversationHistory.count > maxHistoryMessages {
+                        conversationHistory.removeFirst(conversationHistory.count - maxHistoryMessages)
+                    }
 
                     if let jsonData = cleanedJSON.data(using: .utf8),
                        let parsed = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any] {
@@ -226,7 +243,6 @@ final class GeminiClient {
                         continue
                     }
                 } catch {
-                    // Try next model if decoding/parsing failed
                     break
                 }
             }
