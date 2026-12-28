@@ -33,6 +33,12 @@ final class GeminiClient {
         set { UserDefaults.standard.set(newValue, forKey: "gemini_api_key") }
     }
 
+    private let candidateModels = [
+        "gemini-3.5-flash-lite",
+        "gemini-3.8-flash",
+        "gemini-4-neon"
+    ]
+
     private let baseSystemInstruction = """
     You are J.A.R.V.I.S., a fast, dry-witted AI home butler running on a wall-mounted iPad terminal. Address the user as "sir".
     Always respond with valid JSON matching this exact schema:
@@ -57,6 +63,12 @@ final class GeminiClient {
         JarvisLanguageManager.shared.current == .danish ? da : en
     }
 
+    private func makeEndpointURL(model: String, apiKey: String) -> URL? {
+        var components = URLComponents(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent")
+        components?.queryItems = [URLQueryItem(name: "key", value: apiKey)]
+        return components?.url
+    }
+
     func askDetailed(_ prompt: String) async -> GeminiTurnResult {
         let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else {
@@ -64,13 +76,6 @@ final class GeminiClient {
                 "Please tap the gear icon in the top corner to enter your Gemini API key, sir.",
                 "Tryk venligst på tandhjulet i øverste hjørne for at indtaste din Gemini API-nøgle, sir."
             )
-            return GeminiTurnResult(spokenReply: msg, card: nil)
-        }
-
-        var components = URLComponents(string: "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent")
-        components?.queryItems = [URLQueryItem(name: "key", value: key)]
-        guard let url = components?.url else {
-            let msg = await localized("Invalid API endpoint, sir.", "Ugyldigt API-slutpunkt, sir.")
             return GeminiTurnResult(spokenReply: msg, card: nil)
         }
 
@@ -111,99 +116,143 @@ final class GeminiClient {
             ]
         ]
 
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.timeoutInterval = 25.0
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-
+        let bodyData: Data
         do {
-            req.httpBody = try JSONSerialization.data(withJSONObject: payload)
-            let (data, response) = try await URLSession.shared.data(for: req)
-            guard let httpResponse = response as? HTTPURLResponse else {
-                let msg = await localized(
-                    "Gemini returned an invalid response, sir.",
-                    "Gemini returnerede et ugyldigt svar, sir."
-                )
-                return GeminiTurnResult(spokenReply: msg, card: nil)
-            }
-            guard (200..<300).contains(httpResponse.statusCode) else {
-                let rawError = String(data: data, encoding: .utf8) ?? ""
-                let msg = await localized(
-                    "Gemini returned HTTP \(httpResponse.statusCode): \(rawError), sir.",
-                    "Gemini returnerede HTTP \(httpResponse.statusCode): \(rawError), sir."
-                )
-                return GeminiTurnResult(spokenReply: msg, card: nil)
-            }
-
-            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let candidates = json["candidates"] as? [[String: Any]],
-                  let firstCandidate = candidates.first,
-                  let content = firstCandidate["content"] as? [String: Any],
-                  let parts = content["parts"] as? [[String: Any]],
-                  let rawText = parts.compactMap({ $0["text"] as? String }).first else {
-                let msg = await localized(
-                    "I received an empty response from the server, sir.",
-                    "Jeg modtog et tomt svar fra serveren, sir."
-                )
-                return GeminiTurnResult(spokenReply: msg, card: nil)
-            }
-
-            let cleanedJSON = stripCodeFences(rawText)
-
-            if let jsonData = cleanedJSON.data(using: .utf8),
-               let parsed = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any] {
-                let spoken = ((parsed["spoken"] as? String) ?? "")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                let title = ((parsed["title"] as? String) ?? "J.A.R.V.I.S.")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                let subtitle = ((parsed["subtitle"] as? String) ?? "")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-
-                var parsedSections: [GeminiHUDSection] = []
-                if let rawSections = parsed["sections"] as? [[String: Any]] {
-                    for sec in rawSections {
-                        let heading = ((sec["heading"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                        let items = ((sec["items"] as? [String]) ?? [])
-                            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                            .filter { !$0.isEmpty }
-                        if !heading.isEmpty && !items.isEmpty {
-                            parsedSections.append(GeminiHUDSection(heading: heading, items: items))
-                        }
-                    }
-                }
-
-                let finalSpoken = spoken.isEmpty
-                    ? (subtitle.isEmpty ? title : subtitle)
-                    : spoken
-
-                let card: GeminiHUDCard? = parsedSections.isEmpty
-                    ? nil
-                    : GeminiHUDCard(
-                        title: title,
-                        subtitle: subtitle,
-                        spokenSummary: finalSpoken,
-                        sections: parsedSections,
-                        sources: []
-                    )
-
-                return GeminiTurnResult(spokenReply: finalSpoken, card: card)
-            }
-
-            let fallbackText = cleanedJSON.trimmingCharacters(in: .whitespacesAndNewlines)
-            return GeminiTurnResult(spokenReply: fallbackText, card: nil)
-        } catch let error as NSError where error.domain == NSURLErrorDomain {
-            let msg = await localized(
-                "I couldn't reach Gemini right now: \(error.localizedDescription), sir.",
-                "Jeg kunne ikke nå Gemini lige nu: \(error.localizedDescription), sir."
-            )
-            return GeminiTurnResult(spokenReply: msg, card: nil)
+            bodyData = try JSONSerialization.data(withJSONObject: payload)
         } catch {
             let msg = await localized(
-                "Gemini returned a response I couldn't read, sir.",
-                "Gemini returnerede et svar, jeg ikke kunne læse, sir."
+                "Could not encode the request, sir.",
+                "Kunne ikke klargøre forespørgslen, sir."
             )
             return GeminiTurnResult(spokenReply: msg, card: nil)
         }
+
+        var hitOverload = false
+        var lastNetworkError: NSError?
+
+        for model in candidateModels {
+            guard let url = makeEndpointURL(model: model, apiKey: key) else { continue }
+
+            // Up to 2 quick retries per model on 503/429 before moving to the next model
+            let maxAttemptsForModel = 2
+            for attempt in 0..<maxAttemptsForModel {
+                var req = URLRequest(url: url)
+                req.httpMethod = "POST"
+                req.timeoutInterval = 20.0
+                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                req.httpBody = bodyData
+
+                do {
+                    let (data, response) = try await URLSession.shared.data(for: req)
+                    guard let httpResponse = response as? HTTPURLResponse else {
+                        continue
+                    }
+
+                    if httpResponse.statusCode == 503 || httpResponse.statusCode == 429 {
+                        hitOverload = true
+                        if attempt + 1 < maxAttemptsForModel {
+                            let jitterMs = UInt64.random(in: 150...450)
+                            let backoffNs = UInt64(attempt + 1) * 600_000_000 + jitterMs * 1_000_000
+                            try? await Task.sleep(nanoseconds: backoffNs)
+                            continue
+                        }
+                        break
+                    }
+
+                    guard (200..<300).contains(httpResponse.statusCode) else {
+                        let msg = await localized(
+                            "Gemini returned an error (code \(httpResponse.statusCode)), sir.",
+                            "Gemini returnerede en fejl (kode \(httpResponse.statusCode)), sir."
+                        )
+                        return GeminiTurnResult(spokenReply: msg, card: nil)
+                    }
+
+                    guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                          let candidates = json["candidates"] as? [[String: Any]],
+                          let firstCandidate = candidates.first,
+                          let content = firstCandidate["content"] as? [String: Any],
+                          let parts = content["parts"] as? [[String: Any]],
+                          let rawText = parts.compactMap({ $0["text"] as? String }).first else {
+                        continue
+                    }
+
+                    let cleanedJSON = stripCodeFences(rawText)
+
+                    if let jsonData = cleanedJSON.data(using: .utf8),
+                       let parsed = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any] {
+                        let spoken = ((parsed["spoken"] as? String) ?? "")
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        let title = ((parsed["title"] as? String) ?? "J.A.R.V.I.S.")
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        let subtitle = ((parsed["subtitle"] as? String) ?? "")
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+                        var parsedSections: [GeminiHUDSection] = []
+                        if let rawSections = parsed["sections"] as? [[String: Any]] {
+                            for sec in rawSections {
+                                let heading = ((sec["heading"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                                let items = ((sec["items"] as? [String]) ?? [])
+                                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                                    .filter { !$0.isEmpty }
+                                if !heading.isEmpty && !items.isEmpty {
+                                    parsedSections.append(GeminiHUDSection(heading: heading, items: items))
+                                }
+                            }
+                        }
+
+                        let finalSpoken = spoken.isEmpty
+                            ? (subtitle.isEmpty ? title : subtitle)
+                            : spoken
+
+                        let card: GeminiHUDCard? = parsedSections.isEmpty
+                            ? nil
+                            : GeminiHUDCard(
+                                title: title,
+                                subtitle: subtitle,
+                                spokenSummary: finalSpoken,
+                                sections: parsedSections,
+                                sources: []
+                            )
+
+                        return GeminiTurnResult(spokenReply: finalSpoken, card: card)
+                    }
+
+                    let fallbackText = cleanedJSON.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return GeminiTurnResult(spokenReply: fallbackText, card: nil)
+                } catch let error as NSError where error.domain == NSURLErrorDomain {
+                    lastNetworkError = error
+                    if attempt + 1 < maxAttemptsForModel {
+                        try? await Task.sleep(nanoseconds: 400_000_000)
+                        continue
+                    }
+                } catch {
+                    // Try next model if decoding/parsing failed
+                    break
+                }
+            }
+        }
+
+        if hitOverload {
+            let msg = await localized(
+                "The AI servers are experiencing high demand right now, sir. Please try again in a moment.",
+                "AI-serverne har høj belastning lige nu, sir. Prøv igen om et øjeblik."
+            )
+            return GeminiTurnResult(spokenReply: msg, card: nil)
+        }
+
+        if let netErr = lastNetworkError {
+            let msg = await localized(
+                "I couldn't reach Gemini right now: \(netErr.localizedDescription), sir.",
+                "Jeg kunne ikke nå Gemini lige nu: \(netErr.localizedDescription), sir."
+            )
+            return GeminiTurnResult(spokenReply: msg, card: nil)
+        }
+
+        let msg = await localized(
+            "Gemini returned a response I couldn't read, sir.",
+            "Gemini returnerede et svar, jeg ikke kunne læse, sir."
+        )
+        return GeminiTurnResult(spokenReply: msg, card: nil)
     }
 
     func ask(_ prompt: String) async -> String {
