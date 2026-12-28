@@ -70,6 +70,9 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     @Published var hueRooms: [HueRoom] = []
     @Published var selectedHueRoomID: String? = nil
     @Published var hueStatusMessage: String = ""
+    @Published var timerRemainingSeconds: Int? = nil
+    @Published var timerLabel: String = ""
+    private var countdownTimer: Timer?
 
     private let audioEngine = AVAudioEngine()
     private var speechRecognizer: SFSpeechRecognizer?
