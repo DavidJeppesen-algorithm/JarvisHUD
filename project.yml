@@ -6,7 +6,9 @@ targets:
     type: application
     platform: iOS
     deploymentTarget: "15.0"
-    sources: [Sources]
+    sources:
+      - Sources
+      - JarvisWidgets.swift
     info:
       path: Sources/Info.plist
       properties:
