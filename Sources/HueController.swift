@@ -51,12 +51,72 @@ final class InsecureHueSessionDelegate: NSObject, URLSessionDelegate {
 final class HueController {
     static let shared = HueController()
 
+    private enum ExecuteAction {
+        case turnOn
+        case turnOff
+        case brighten
+        case dim
+    }
+
     private lazy var session: URLSession = {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 10.0
         config.timeoutIntervalForResource = 12.0
         return URLSession(configuration: config, delegate: InsecureHueSessionDelegate(), delegateQueue: nil)
     }()
+
+    func execute(command: String) async -> String? {
+        let lower = command.lowercased()
+        let mentionsLights = lower.contains("light") || lower.contains("lights")
+            || lower.contains("lamp") || lower.contains("hue")
+            || lower.contains("lys") || lower.contains("lyset") || lower.contains("lampe")
+        guard mentionsLights else { return nil }
+
+        let action: ExecuteAction
+        if lower.contains("turn off") || lower.contains("switch off")
+            || lower.contains("lights off") || lower.contains("sluk") {
+            action = .turnOff
+        } else if lower.contains("turn on") || lower.contains("switch on")
+            || lower.contains("lights on") || lower.contains("tænd") {
+            action = .turnOn
+        } else if lower.contains("dim") || lower.contains("lower") || lower.contains("darker")
+            || lower.contains("dæmp") || lower.contains("skru ned") {
+            action = .dim
+        } else if lower.contains("brighter") || lower.contains("brighten") || lower.contains("higher")
+            || lower.contains("skru op") || lower.contains("lysere") {
+            action = .brighten
+        } else {
+            return nil
+        }
+
+        guard HueSettings.isConfigured else {
+            return "Please configure your Hue Bridge IP and App Key first."
+        }
+
+        do {
+            let rooms = try await fetchRooms()
+            guard let room = rooms.first(where: { lower.contains($0.name.lowercased()) }) ?? rooms.first else {
+                return "I couldn't find any Hue rooms."
+            }
+
+            switch action {
+            case .turnOff:
+                let updated = try await setPower(room: room, on: false)
+                return "Turned off the lights in \(updated.name)."
+            case .turnOn:
+                let updated = try await setPower(room: room, on: true)
+                return "Turned on the lights in \(updated.name)."
+            case .dim:
+                let updated = try await adjustBrightness(room: room, delta: -15)
+                return "Dimmed \(updated.name) to \(Int(round(updated.brightness))) percent."
+            case .brighten:
+                let updated = try await adjustBrightness(room: room, delta: 15)
+                return "Brightened \(updated.name) to \(Int(round(updated.brightness))) percent."
+            }
+        } catch {
+            return "Hue error: \(error.localizedDescription)"
+        }
+    }
 
     private func makeRequest(path: String, method: String = "GET", body: [String: Any]? = nil) throws -> URLRequest {
         let ip = HueSettings.bridgeIP.trimmingCharacters(in: .whitespacesAndNewlines)
