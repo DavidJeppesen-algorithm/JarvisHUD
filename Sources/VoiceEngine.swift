@@ -68,11 +68,11 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     @Published var sonosFavorites: [SonosFavorite] = []
     @Published var selectedSpeakerIP: String = "10.0.0.19"
     @Published var hueRooms: [HueRoom] = []
+    @Published var hueScenes: [HueScene] = []
     @Published var selectedHueRoomID: String? = nil
     @Published var hueStatusMessage: String = ""
     @Published var timerRemainingSeconds: Int? = nil
     @Published var timerLabel: String = ""
-    private var countdownTimer: Timer?
 
     private let audioEngine = AVAudioEngine()
     private var speechRecognizer: SFSpeechRecognizer?
@@ -89,6 +89,7 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     private var isTransitioningAudio = false
     private var currentSpeechText = ""
     private var languageCancellable: AnyCancellable?
+    private var countdownTimer: Timer?
 
     private lazy var ttsSession: URLSession = {
         let config = URLSessionConfiguration.default
@@ -111,12 +112,24 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         case dim
     }
 
+    enum JarvisScene {
+        case party
+        case studio
+        case goodnight
+    }
+
     private var isDanish: Bool {
         JarvisLanguageManager.shared.current == .danish
     }
 
     private func localized(_ en: String, _ da: String) -> String {
         isDanish ? da : en
+    }
+
+    var currentRoomScenes: [HueScene] {
+        guard let room = currentHueRoom else { return hueScenes }
+        let scoped = hueScenes.filter { $0.roomID == room.id }
+        return scoped.isEmpty ? hueScenes : scoped
     }
 
     override init() {
@@ -215,13 +228,15 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         Task {
             do {
                 let rooms = try await HueController.shared.fetchRooms()
+                let scenes = (try? await HueController.shared.fetchScenes()) ?? []
                 self.hueRooms = rooms
+                self.hueScenes = scenes
                 if self.selectedHueRoomID == nil || !rooms.contains(where: { $0.id == self.selectedHueRoomID }) {
                     self.selectedHueRoomID = rooms.first?.id
                 }
                 self.hueStatusMessage = rooms.isEmpty
                     ? self.localized("No Hue rooms found.", "Ingen Hue-rum fundet.")
-                    : self.localized("Connected (\(rooms.count) rooms)", "Forbundet (\(rooms.count) rum)")
+                    : self.localized("Connected (\(rooms.count) rooms, \(scenes.count) scenes)", "Forbundet (\(rooms.count) rum, \(scenes.count) scener)")
             } catch {
                 self.hueStatusMessage = error.localizedDescription
             }
@@ -265,6 +280,32 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
                 self.hueStatusMessage = "\(updated.name): \(Int(round(updated.brightness)))%"
             } catch {
                 self.hueStatusMessage = "Hue error: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    func triggerHueScene(_ scene: HueScene, speakConfirmation: Bool = true) {
+        Task {
+            do {
+                try await HueController.shared.activateScene(scene)
+                if let room = self.hueRooms.first(where: { $0.id == scene.roomID }) {
+                    self.selectedHueRoomID = room.id
+                }
+                self.hueStatusMessage = "\(scene.name) • ACTIVE"
+                if speakConfirmation {
+                    self.speak(self.localized(
+                        "Activated \(scene.name), sir.",
+                        "Aktiverede \(scene.name), sir."
+                    ))
+                }
+            } catch {
+                self.hueStatusMessage = "Hue scene error: \(error.localizedDescription)"
+                if speakConfirmation {
+                    self.speak(self.localized(
+                        "I couldn't activate \(scene.name), sir.",
+                        "Jeg kunne ikke aktivere \(scene.name), sir."
+                    ))
+                }
             }
         }
     }
@@ -366,6 +407,15 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
                 sources: []
             )
             self.speak(result)
+        }
+    }
+
+    func quickSonosAction(_ action: String) {
+        Task {
+            await SonosController.shared.refreshZones()
+            guard let zone = SonosController.shared.zones.first(where: { $0.ip == selectedSpeakerIP })
+                ?? SonosController.shared.zones.first else { return }
+            _ = await SonosController.shared.execute(action: action, zone: zone, value: nil)
         }
     }
 
@@ -570,6 +620,33 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
             return
         }
 
+        if ["clear memory", "forget that", "reset conversation", "glem samtale", "nulstil hukommelse"].contains(lowerCmd) {
+            GeminiClient.shared.clearMemory()
+            speak(localized("Conversation memory cleared, sir.", "Samtalehukommelsen er nulstillet, sir."))
+            return
+        }
+
+        if let scene = detectSceneCommand(lowerCmd) {
+            activateScene(scene)
+            return
+        }
+
+        if let matchedHueScene = detectNamedHueScene(lowerCmd) {
+            triggerHueScene(matchedHueScene)
+            return
+        }
+
+        if let seconds = detectTimerDuration(lowerCmd) {
+            startTimer(seconds: seconds)
+            return
+        }
+
+        if lowerCmd.contains("cancel timer") || lowerCmd.contains("stop timer") || lowerCmd.contains("annuller timer") {
+            cancelTimer()
+            speak(localized("Timer cancelled, sir.", "Timeren er annulleret, sir."))
+            return
+        }
+
         if pendingMusicPrompt != nil {
             let speakerName = extractSpeaker(from: command) ?? command
             armFollowup(turns: 4, seconds: 12)
@@ -594,7 +671,7 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
                     spokenSummary: askSpeaker,
                     sections: [
                         GeminiHUDSection(
-                            heading: localized("Available Speakers", "Tilgængelige højttalere"),
+                            heading: self.localized("Available Speakers", "Tilgængelige højttalere"),
                             items: speakers
                         )
                     ],
@@ -620,6 +697,17 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
             self.activeCard = result.card
             self.speak(result.spokenReply)
         }
+    }
+
+    private func detectNamedHueScene(_ lower: String) -> HueScene? {
+        let mentionsScene = lower.contains("scene") || lower.contains("scen") || lower.contains("mood") || lower.contains("stemning")
+        let pool = currentRoomScenes.isEmpty ? hueScenes : currentRoomScenes
+        if let exactOrContained = pool.first(where: { lower.contains($0.name.lowercased()) }) {
+            if mentionsScene || !lower.contains("light") {
+                return exactOrContained
+            }
+        }
+        return nil
     }
 
     private func detectSonosAction(_ lower: String) -> String? {
@@ -724,7 +812,6 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
                     }
                 }
 
-                // Try matching a room name mentioned in the command; otherwise fall back to the currently selected room
                 let targetRoom = self.hueRooms.first(where: { lower.contains($0.name.lowercased()) })
                     ?? self.currentHueRoom
 
@@ -778,6 +865,130 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
                     "I couldn't control the Hue lights right now, sir.",
                     "Jeg kunne ikke styre Hue-lyset lige nu, sir."
                 ))
+            }
+        }
+    }
+
+    private func detectSceneCommand(_ lower: String) -> JarvisScene? {
+        if lower.contains("party mode") || lower.contains("dj mode") || lower.contains("fest") {
+            return .party
+        }
+        if lower.contains("studio mode") || lower.contains("focus mode") || lower.contains("studie") || lower.contains("fokus") {
+            return .studio
+        }
+        if lower.contains("goodnight") || lower.contains("good night") || lower.contains("godnat") || lower.contains("night mode") {
+            return .goodnight
+        }
+        return nil
+    }
+
+    func activateScene(_ scene: JarvisScene) {
+        Task {
+            await SonosController.shared.refreshZones()
+            let activeZone = SonosController.shared.zones.first(where: { $0.ip == selectedSpeakerIP })
+                ?? SonosController.shared.zones.first
+
+            switch scene {
+            case .party:
+                JarvisEnvironmentMonitor.shared.toggleNightMode(false)
+                if let hueMatch = hueScenes.first(where: {
+                    let n = $0.name.lowercased()
+                    return n.contains("party") || n.contains("fest") || n.contains("dj") || n.contains("club")
+                }) {
+                    try? await HueController.shared.activateScene(hueMatch)
+                } else if let room = currentHueRoom {
+                    _ = try? await HueController.shared.setPower(room: room, on: true)
+                }
+                if let zone = activeZone {
+                    _ = await SonosController.shared.execute(action: "play", zone: zone, value: nil)
+                }
+                speak(localized("Party mode engaged, sir. Lights up and music ready.", "Festtilstand aktiveret, sir. Lyset er tændt og musikken er klar."))
+
+            case .studio:
+                JarvisEnvironmentMonitor.shared.toggleNightMode(false)
+                if let hueMatch = hueScenes.first(where: {
+                    let n = $0.name.lowercased()
+                    return n.contains("studio") || n.contains("concentrate") || n.contains("focus") || n.contains("bright")
+                }) {
+                    try? await HueController.shared.activateScene(hueMatch)
+                } else if let room = currentHueRoom {
+                    _ = try? await HueController.shared.setPower(room: room, on: true)
+                }
+                if let zone = activeZone {
+                    _ = await SonosController.shared.execute(action: "pause", zone: zone, value: nil)
+                }
+                speak(localized("Studio mode active, sir. Music paused and lights set.", "Studietilstand aktiveret, sir. Musikken er på pause og lyset er sat."))
+
+            case .goodnight:
+                for room in hueRooms {
+                    _ = try? await HueController.shared.setPower(room: room, on: false)
+                }
+                for zone in SonosController.shared.zones {
+                    _ = await SonosController.shared.execute(action: "pause", zone: zone, value: nil)
+                }
+                JarvisEnvironmentMonitor.shared.toggleNightMode(true)
+                speak(localized("Goodnight, sir. Lights off, music paused, entering night mode.", "Godnat, sir. Lyset slukket, musikken sat på pause og nattilstand aktiveret."))
+            }
+        }
+    }
+
+    private func detectTimerDuration(_ lower: String) -> Int? {
+        guard lower.contains("timer") || lower.contains("minut") || lower.contains("second") || lower.contains("sekund") else { return nil }
+        guard lower.contains("set") || lower.contains("start") || lower.contains("sæt") || lower.contains("timer for") else { return nil }
+
+        let pattern = #"(\d+)\s*(second|seconds|sec|sekund|sekunder|minute|minutes|min|minut|minutter|hour|hours|time|timer)"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive),
+              let match = regex.firstMatch(in: lower, range: NSRange(lower.startIndex..., in: lower)),
+              let numRange = Range(match.range(at: 1), in: lower),
+              let unitRange = Range(match.range(at: 2), in: lower),
+              let value = Int(lower[numRange]) else { return nil }
+
+        let unit = lower[unitRange].lowercased()
+        if unit.hasPrefix("sec") || unit.hasPrefix("sek") { return max(1, value) }
+        if unit.hasPrefix("min") { return max(1, value * 60) }
+        if unit.hasPrefix("hour") || unit.hasPrefix("time") { return max(1, value * 3600) }
+        return nil
+    }
+
+    func startTimer(seconds: Int) {
+        countdownTimer?.invalidate()
+        timerRemainingSeconds = seconds
+        timerLabel = localized("TIMER", "TIMER")
+
+        countdownTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, let remaining = self.timerRemainingSeconds else { return }
+                if remaining > 1 {
+                    self.timerRemainingSeconds = remaining - 1
+                } else {
+                    self.finishTimer()
+                }
+            }
+        }
+
+        let mins = seconds / 60
+        let secs = seconds % 60
+        if mins > 0 && secs == 0 {
+            speak(localized("Timer set for \(mins) minutes, sir.", "Timer sat til \(mins) minutter, sir."))
+        } else {
+            speak(localized("Timer set for \(seconds) seconds, sir.", "Timer sat til \(seconds) sekunder, sir."))
+        }
+    }
+
+    func cancelTimer() {
+        countdownTimer?.invalidate()
+        countdownTimer = nil
+        timerRemainingSeconds = nil
+    }
+
+    private func finishTimer() {
+        cancelTimer()
+        speak(localized("Time is up, sir.", "Tiden er gået, sir."))
+        if let room = currentHueRoom {
+            Task {
+                _ = try? await HueController.shared.setPower(room: room, on: false)
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                _ = try? await HueController.shared.setPower(room: room, on: true)
             }
         }
     }
