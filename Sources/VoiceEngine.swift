@@ -134,7 +134,6 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
 
     override init() {
         super.init()
-        UserDefaults.standard.set("s3-pro-free", forKey: "fish_audio_model")
         synthesizer.delegate = self
         rebuildSpeechRecognizer(for: JarvisLanguageManager.shared.current)
         lastReply = localized("Systems online, sir.", "Systemerne er online, sir.")
@@ -1053,6 +1052,7 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         guard !Task.isCancelled, requestID == speechRequestID else { return }
         let referenceID = FishAudioSettings.referenceID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !referenceID.isEmpty else {
+            print("Fish Audio: Missing reference_id")
             speakWithSystemVoice(text)
             return
         }
@@ -1062,7 +1062,9 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
             return
         }
 
-        let freeModel = "s3-pro-free"
+        let selectedModel = FishAudioSettings.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let activeModel = selectedModel.isEmpty ? "s3-pro-free" : selectedModel
+
         let payload: [String: Any] = [
             "text": text,
             "reference_id": referenceID,
@@ -1073,15 +1075,20 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         request.timeoutInterval = 12.0
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(freeModel, forHTTPHeaderField: "model")
+        request.setValue(activeModel, forHTTPHeaderField: "model")
 
         do {
             request.httpBody = try JSONSerialization.data(withJSONObject: payload)
             let (data, response) = try await ttsSession.data(for: request)
             guard !Task.isCancelled, requestID == speechRequestID else { return }
-            guard let httpResponse = response as? HTTPURLResponse,
-                  (200..<300).contains(httpResponse.statusCode),
-                  !data.isEmpty else {
+            guard let httpResponse = response as? HTTPURLResponse else {
+                print("Fish Audio: Invalid HTTP response")
+                speakWithSystemVoice(text)
+                return
+            }
+            guard (200..<300).contains(httpResponse.statusCode), !data.isEmpty else {
+                let errBody = String(data: data, encoding: .utf8) ?? "empty body"
+                print("Fish Audio HTTP \(httpResponse.statusCode): \(errBody)")
                 speakWithSystemVoice(text)
                 return
             }
@@ -1097,6 +1104,7 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
             audioPlayer = player
         } catch {
             guard !Task.isCancelled, requestID == speechRequestID else { return }
+            print("Fish Audio error: \(error.localizedDescription)")
             speakWithSystemVoice(text)
         }
     }
