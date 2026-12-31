@@ -1053,9 +1053,88 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         guard !Task.isCancelled, requestID == speechRequestID else { return }
         let referenceID = FishAudioSettings.referenceID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !referenceID.isEmpty else {
-            hueStatusMessage = localized("Fish Audio: Missing Voice ID", "Fish Audio: Mangler Voice ID")
-            speakWithSystemVoice(text)
+            self.lastReply = "VOICE ERROR: Missing Fish Audio Reference ID in Settings."
+            finishCurrentSpeech()
             return
+        }
+
+        guard let url = URL(string: "https://api.fish.audio/v1/tts") else {
+            self.lastReply = "VOICE ERROR: Invalid Fish Audio URL."
+            finishCurrentSpeech()
+            return
+        }
+
+        // Try no model header first (uses Fish Audio's default), then common model headers
+        let preferredModel = FishAudioSettings.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let modelOptions: [String?] = [nil, preferredModel.isEmpty ? nil : preferredModel, "s3-pro", "s2.1-pro", "speech-1.6", "s1"]
+
+        let payload: [String: Any] = [
+            "text": text,
+            "reference_id": referenceID,
+            "format": "mp3"
+        ]
+
+        let encodedBody: Data
+        do {
+            encodedBody = try JSONSerialization.data(withJSONObject: payload)
+        } catch {
+            self.lastReply = "VOICE ERROR: Failed to encode request."
+            finishCurrentSpeech()
+            return
+        }
+
+        var lastError = ""
+
+        for modelHeader in modelOptions {
+            guard !Task.isCancelled, requestID == speechRequestID else { return }
+
+            var request = URLRequest(url: url)
+            request.httpMethod = "POST"
+            request.timeoutInterval = 12.0
+            request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            if let modelHeader {
+                request.setValue(modelHeader, forHTTPHeaderField: "model")
+            }
+            request.httpBody = encodedBody
+
+            do {
+                let (data, response) = try await ttsSession.data(for: request)
+                guard !Task.isCancelled, requestID == speechRequestID else { return }
+                guard let httpResponse = response as? HTTPURLResponse else {
+                    lastError = "Invalid HTTP response from Fish Audio"
+                    continue
+                }
+                guard (200..<300).contains(httpResponse.statusCode), !data.isEmpty else {
+                    let errBody = String(data: data, encoding: .utf8) ?? "empty body"
+                    lastError = "Fish HTTP \(httpResponse.statusCode) (\(modelHeader ?? "default")): \(errBody.prefix(120))"
+                    // Stop retrying if it's an auth or billing error (401, 402, 403)
+                    if [401, 402, 403].contains(httpResponse.statusCode) {
+                        break
+                    }
+                    continue
+                }
+
+                configureAudioSessionForSpeech()
+                let player = try AVAudioPlayer(data: data)
+                player.delegate = self
+                player.volume = 1.0
+                guard player.prepareToPlay(), player.play() else {
+                    lastError = "AVAudioPlayer failed to play returned MP3 (\(data.count) bytes)"
+                    continue
+                }
+                audioPlayer = player
+                return
+            } catch {
+                guard !Task.isCancelled, requestID == speechRequestID else { return }
+                lastError = "Network/Decode error: \(error.localizedDescription)"
+            }
+        }
+
+        // Show the exact Fish Audio error right on the HUD instead of silently using the robotic iOS voice
+        self.lastReply = "VOICE ERROR: \(lastError)"
+        finishCurrentSpeech()
+    }
         }
 
         guard let url = URL(string: "https://api.fish.audio/v1/tts") else {
