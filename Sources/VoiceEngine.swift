@@ -1022,6 +1022,7 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
 
         let apiKey = FishAudioSettings.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !apiKey.isEmpty else {
+            hueStatusMessage = localized("Fish Audio: Missing API Key", "Fish Audio: Mangler API-nøgle")
             speakWithSystemVoice(trimmed)
             return
         }
@@ -1052,7 +1053,7 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         guard !Task.isCancelled, requestID == speechRequestID else { return }
         let referenceID = FishAudioSettings.referenceID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !referenceID.isEmpty else {
-            print("Fish Audio: Missing reference_id")
+            hueStatusMessage = localized("Fish Audio: Missing Voice ID", "Fish Audio: Mangler Voice ID")
             speakWithSystemVoice(text)
             return
         }
@@ -1062,51 +1063,73 @@ final class VoiceEngine: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
             return
         }
 
-        let selectedModel = FishAudioSettings.model.trimmingCharacters(in: .whitespacesAndNewlines)
-        let activeModel = selectedModel.isEmpty ? "s3-pro-free" : selectedModel
+        let preferredModel = FishAudioSettings.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let modelsToTry = ([preferredModel, "s3-pro-free", "s3-pro", "s2.1-pro"]
+            .filter { !$0.isEmpty })
+            .reduce(into: [String]()) { acc, item in
+                if !acc.contains(item) { acc.append(item) }
+            }
 
         let payload: [String: Any] = [
             "text": text,
             "reference_id": referenceID,
             "format": "mp3"
         ]
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 12.0
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(activeModel, forHTTPHeaderField: "model")
 
+        let encodedBody: Data
         do {
-            request.httpBody = try JSONSerialization.data(withJSONObject: payload)
-            let (data, response) = try await ttsSession.data(for: request)
-            guard !Task.isCancelled, requestID == speechRequestID else { return }
-            guard let httpResponse = response as? HTTPURLResponse else {
-                print("Fish Audio: Invalid HTTP response")
-                speakWithSystemVoice(text)
-                return
-            }
-            guard (200..<300).contains(httpResponse.statusCode), !data.isEmpty else {
-                let errBody = String(data: data, encoding: .utf8) ?? "empty body"
-                print("Fish Audio HTTP \(httpResponse.statusCode): \(errBody)")
-                speakWithSystemVoice(text)
-                return
-            }
-
-            configureAudioSessionForSpeech()
-            let player = try AVAudioPlayer(data: data)
-            player.delegate = self
-            player.volume = 1.0
-            guard player.prepareToPlay(), player.play() else {
-                speakWithSystemVoice(text)
-                return
-            }
-            audioPlayer = player
+            encodedBody = try JSONSerialization.data(withJSONObject: payload)
         } catch {
-            guard !Task.isCancelled, requestID == speechRequestID else { return }
-            print("Fish Audio error: \(error.localizedDescription)")
             speakWithSystemVoice(text)
+            return
         }
+
+        var lastFailureSummary = ""
+
+        for modelHeader in modelsToTry {
+            guard !Task.isCancelled, requestID == speechRequestID else { return }
+
+            var request = URLRequest(url: url)
+            request.httpMethod = "POST"
+            request.timeoutInterval = 12.0
+            request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue(modelHeader, forHTTPHeaderField: "model")
+            request.httpBody = encodedBody
+
+            do {
+                let (data, response) = try await ttsSession.data(for: request)
+                guard !Task.isCancelled, requestID == speechRequestID else { return }
+                guard let httpResponse = response as? HTTPURLResponse else {
+                    lastFailureSummary = "Fish Audio: Invalid response"
+                    continue
+                }
+                guard (200..<300).contains(httpResponse.statusCode), !data.isEmpty else {
+                    let errText = String(data: data, encoding: .utf8) ?? ""
+                    lastFailureSummary = "Fish \(modelHeader) (\(httpResponse.statusCode)): \(errText.prefix(60))"
+                    continue
+                }
+
+                configureAudioSessionForSpeech()
+                let player = try AVAudioPlayer(data: data)
+                player.delegate = self
+                player.volume = 1.0
+                guard player.prepareToPlay(), player.play() else {
+                    lastFailureSummary = "Fish Audio: Playback failed"
+                    continue
+                }
+                audioPlayer = player
+                return
+            } catch {
+                guard !Task.isCancelled, requestID == speechRequestID else { return }
+                lastFailureSummary = "Fish Audio: \(error.localizedDescription)"
+            }
+        }
+
+        if !lastFailureSummary.isEmpty {
+            hueStatusMessage = lastFailureSummary
+        }
+        speakWithSystemVoice(text)
     }
 
     private func showError(_ message: String) {
